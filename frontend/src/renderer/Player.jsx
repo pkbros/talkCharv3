@@ -2,7 +2,7 @@
 import React, { useEffect, useState, useRef } from "react";
 import { PHONEME_TO_VISEME } from "./viseme_map";
 
-export default function Player({ batch, clearSignal, viseme, setViseme, emotion, setEmotion, pose, setPose}) {
+export default function Player({ batch, clearSignal, viseme, setViseme, emotion, setEmotion, pose, setPose, character, setCharacter}) {
     const [text, setText] = useState("");
 
     
@@ -112,6 +112,7 @@ export default function Player({ batch, clearSignal, viseme, setViseme, emotion,
         if (queueRef.current.length === 0) {
             isPlayingRef.current = false;
             setPose("default");
+            setCharacter("normal")
             setEmotion("neutral")
             return;
         }
@@ -147,8 +148,9 @@ export default function Player({ batch, clearSignal, viseme, setViseme, emotion,
             // Metadata fires exactly when audio starts
             const metaId = setTimeout(() => {
                 setText(item.text || "");
-                setEmotion(item.emotion || "");
-                setPose(item.pose || "");
+                setEmotion(item.emotion || "neutral");
+                setPose(item.pose || "B_M_P");
+                setCharacter(item.character || "normal");
             }, LOOKAHEAD_MS);
             timeoutIdsRef.current.push(metaId);
 
@@ -187,10 +189,12 @@ export default function Player({ batch, clearSignal, viseme, setViseme, emotion,
     return (
         <div style={{display:"flex", flexDirection:"column", justifyContent:"center", alignItems:"center"}}>
             <h2>Text: {text}</h2>
-            <h3>Emotion: {emotion}</h3>
-            <h3>Pose: {pose}</h3>
+            <h4>Emotion: {emotion}</h4>
+            <h4>Pose: {pose}</h4>
             <h4>Phoneme: {phoneme}</h4>
             <h4>Viseme: {viseme}</h4>
+            <h4>Character: {character}</h4>
+
         </div>
     );
 }

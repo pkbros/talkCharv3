@@ -25,7 +25,7 @@ import json
 import os
 from dotenv import load_dotenv
 from groq import AsyncGroq
-from llm_prompts import SYSTEM_PROMPT, EMOTIONS, POSES
+from llm_prompts import SYSTEM_PROMPT, EMOTIONS, POSES, CHARACTERS
 
 # load_dotenv() reads your .env file and loads the variables into the environment.
 # After this line, os.getenv("GROQ_API_KEY") will return your actual key.
@@ -96,6 +96,11 @@ def _validate(data: dict) -> dict | None:
     if data.get("pose") not in POSES:
         print(f"⚠️  [LLM] Unknown pose '{data.get('pose')}' → using 'idle'")
         data["pose"] = "idle"
+
+    # Check 4: Validate pose. Same issue — hallucinated values like "shock", "run".
+    if data.get("character") not in CHARACTERS:
+        print(f"⚠️  [LLM] Unknown character '{data.get('character')}' → using 'normal'")
+        data["character"] = "normal"
 
     return data
 

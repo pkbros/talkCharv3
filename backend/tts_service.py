@@ -58,9 +58,15 @@ CARTESIA_VOICE_ID = os.getenv(
     "CARTESIA_VOICE_ID",
     "6ccbfb76-1fc6-48f7-b71d-91ac6298247b"  # Tessa
 )
+# CARTESIA_VOICE_ID = os.getenv(
+#     "CARTESIA_VOICE_ID",
+#     "faf0731e-dfb9-4cfc-8119-259a79b27e12"  # Hindi
+# )
 
 # sonic-3 is REQUIRED. Emotion SSML tags only work on sonic-3.
 CARTESIA_MODEL = "sonic-3"
+
+CARTESIA_LANGUAGE = os.getenv("CARTESIA_LANGUAGE", "en")
 
 # Audio format requested from Cartesia.
 # raw + pcm_f32le = uncompressed 32-bit float audio, little-endian byte order.
@@ -98,11 +104,11 @@ CARTESIA_EMOTION_MAP = {
     # our emotion  →  (cartesia emotion string,  speed ratio)
     "neutral":   ("neutral",   1.0),   # Default — no change to delivery
     "happy":     ("excited",   1.15),  # "excited" is closest to happy in Cartesia vocab
-    "excited":   ("excited",   1.3),   # Fast and high energy
-    "sad":       ("sad",       0.8),   # Slow and low
+    "excited":   ("excited",   1.1),   # Fast and high energy
+    "sad":       ("sad",       1.0),   # Slow and low
     "confused":  ("confused",  0.95),  # Slightly hesitant
     "thinking":  ("contemplative", 0.85),  # Slow and deliberate
-    "surprised": ("surprised", 1.2),   # Quick reaction
+    "surprised": ("surprised", 1.15),   # Quick reaction
     "angry":     ("angry",     1.0),   # Firm, controlled pace
 }
 
@@ -175,6 +181,7 @@ def synthesize_sentence(sentence_data: dict) -> dict:
             "pose":         "wave",
             "audio_base64": "<base64 encoded raw PCM f32le>",
             "sample_rate":  44100,
+            "character": "normal",
             "phonemes": [
                 {"phoneme": "HH", "start": 0.0,   "end": 0.07},
                 {"phoneme": "EY", "start": 0.07,  "end": 0.19},
@@ -187,6 +194,7 @@ def synthesize_sentence(sentence_data: dict) -> dict:
     text    = sentence_data.get("text",    "")
     emotion = sentence_data.get("emotion", "neutral")
     pose    = sentence_data.get("pose",    "idle")
+    character = sentence_data.get("character", "normal")
 
     print(f"\n🎙️  [TTS] Synthesizing | emotion={emotion} | pose={pose}")
     print(f"         Text: {text!r}")
@@ -211,6 +219,7 @@ def synthesize_sentence(sentence_data: dict) -> dict:
         transcript=transcript,                          # Our SSML + text string
         voice={"mode": "id", "id": CARTESIA_VOICE_ID}, # Which voice to use
         output_format=AUDIO_FORMAT,                     # raw PCM f32le 44100Hz
+        language=CARTESIA_LANGUAGE, 
         add_phoneme_timestamps=True,                    # ← CRITICAL for lip sync
     )
 
@@ -275,5 +284,6 @@ def synthesize_sentence(sentence_data: dict) -> dict:
         "pose":         pose,           # Frontend loads: /assets/poses/<pose>.png
         "audio_base64": audio_base64,   # Base64 raw PCM — frontend decodes and plays
         "sample_rate":  44100,          # Frontend needs this to configure AudioContext
+        "character": character,
         "phonemes":     phoneme_list,   # [{phoneme, start, end}] — for viseme scheduling
     }

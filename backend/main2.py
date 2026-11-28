@@ -69,7 +69,7 @@ async def websocket_endpoint(websocket: WebSocket):
             if "!describeYourself" in user_text:
                 print("📁 Triggered: describeYourself")
                 try:
-                    with open("projectDetail.json", "r", encoding="utf-8") as f:
+                    with open("avni_pitch2.json", "r", encoding="utf-8") as f:
                         payloads = json.load(f)
                     
                     for p in payloads:

@@ -45,13 +45,13 @@ export default function Chat({ onBatchReady }) {
     return (
         <div>
             <VoiceInput setChatInput={setInput} handleSend={handleSend} />
-            <input
+            <input style={{margin:"auto", marginTop:"50px", display:"block"}}
                 value={input}
                 onChange={(e) => setInput(e.target.value)}
                 placeholder="Type your message..."
                 onKeyDown={handleKeyDown}
             />
-            <button onClick={() => handleSend(input)}>Send</button>
+            <button style={{display:"block", margin:"auto"}} onClick={() => handleSend(input)}>Send</button>
         </div>
     );
 }

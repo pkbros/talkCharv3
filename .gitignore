@@ -52,9 +52,15 @@ yarn-error.log*
 pnpm-debug.log*
 lerna-debug.log*
 
-# ---- Runtime artifacts ----
+# ---- Runtime artifacts / local dumps ----
 *.pid
 *.seed
 *.pid.lock
 *.out
 *.err
+debug_logs/
+backend/debug_logs/
+hindi1.json
+backend/avni_pitch.json
+backend/avni_pitch2.json
+contentor.py
