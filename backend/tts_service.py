@@ -108,6 +108,8 @@ CARTESIA_EMOTION_MAP = {
     "sad":       ("sad",       1.0),   # Slow and low
     "confused":  ("confused",  0.95),  # Slightly hesitant
     "thinking":  ("contemplative", 0.85),  # Slow and deliberate
+    "think":     ("contemplative", 0.85),  # Matches llm_prompts.py EMOTIONS
+    "wink":      ("content",       1.05),  # Playful/warm delivery
     "surprised": ("surprised", 1.15),   # Quick reaction
     "angry":     ("angry",     1.0),   # Firm, controlled pace
 }

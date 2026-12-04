@@ -6,11 +6,31 @@ import VoiceInput from "../VoiceInput/VoiceInput";
 export default function Chat({ onBatchReady }) {
     const [input, setInput] = useState("");
     const [currentBatch, setCurrentBatch] = useState([]);
+    const [statusMessage, setStatusMessage] = useState("");
 
     useEffect(() => {
         createWebSocket();
         reciever((data) => {
-            setCurrentBatch((prev) => [...prev, data]);
+            if (!data || typeof data !== "object") return;
+
+            if (
+                (data.type === "sentence" || data.type === "project_item") &&
+                data.audio_base64
+            ) {
+                setStatusMessage("Receiving response...");
+                setCurrentBatch((prev) => [...prev, data]);
+                return;
+            }
+
+            if (data.type === "done" || data.type === "status") {
+                setStatusMessage(data.status === "done" || data.type === "done" ? "" : String(data.status || ""));
+                return;
+            }
+
+            if (data.type === "error") {
+                console.error("WebSocket error payload:", data.message || data);
+                setStatusMessage(`Error: ${data.message || "Unknown server error"}`);
+            }
         });
     }, []);
 
@@ -52,6 +72,11 @@ export default function Chat({ onBatchReady }) {
                 onKeyDown={handleKeyDown}
             />
             <button style={{display:"block", margin:"auto"}} onClick={() => handleSend(input)}>Send</button>
+            {statusMessage && (
+                <p style={{ textAlign: "center", fontSize: "12px", color: "#555", marginTop: "8px" }}>
+                    {statusMessage}
+                </p>
+            )}
         </div>
     );
 }

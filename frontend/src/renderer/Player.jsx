@@ -11,14 +11,53 @@ export default function Player({ batch, clearSignal, viseme, setViseme, emotion,
     const queueRef = useRef([]);
     const isPlayingRef = useRef(false);
     const audioCtxRef = useRef(null);
+    const activeSourceRef = useRef(null);
     const playedCountRef = useRef(0);
     const timeoutIdsRef = useRef([]);
+
+    const resolveViseme = (rawPhoneme) => {
+        if (!rawPhoneme) return "sil";
+        if (PHONEME_TO_VISEME[rawPhoneme]) {
+            return PHONEME_TO_VISEME[rawPhoneme];
+        }
+        const stripped = rawPhoneme.replace(/[ːˈˌ]/g, "");
+        return PHONEME_TO_VISEME[stripped] || "sil";
+    };
+
+    const stopActivePlayback = () => {
+        timeoutIdsRef.current.forEach((id) => clearTimeout(id));
+        timeoutIdsRef.current = [];
+
+        if (activeSourceRef.current) {
+            try {
+                activeSourceRef.current.onended = null;
+                activeSourceRef.current.stop();
+            } catch {
+                // Ignore if source has not started or already stopped
+            }
+            activeSourceRef.current = null;
+        }
+
+        queueRef.current = [];
+        playedCountRef.current = 0;
+        isPlayingRef.current = false;
+        setText("");
+        setPhoneme("");
+        setViseme("sil");
+        setPose("idle");
+        setEmotion("neutral");
+        setCharacter("normal");
+    };
 
     // Initialize AudioContext once
     useEffect(() => {
         if (!audioCtxRef.current) {
             audioCtxRef.current = new (window.AudioContext || window.webkitAudioContext)();
         }
+        return () => {
+            stopActivePlayback();
+        };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
 
     // Pre-warm AudioContext on any user interaction so it's ready before first audio
@@ -37,18 +76,8 @@ export default function Player({ batch, clearSignal, viseme, setViseme, emotion,
     // Handle clear signal
     useEffect(() => {
         if (!clearSignal) return;
-
-        timeoutIdsRef.current.forEach((id) => clearTimeout(id));
-        timeoutIdsRef.current = [];
-
-        queueRef.current = [];
-        playedCountRef.current = 0;
-        isPlayingRef.current = false;
-        setText("");
-        setEmotion("");
-        setPose("");
-        setPhoneme("");
-        setViseme("");
+        stopActivePlayback();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [clearSignal]);
 
     // Single unified effect for batch updates
@@ -56,11 +85,7 @@ export default function Player({ batch, clearSignal, viseme, setViseme, emotion,
         if (!batch) return;
 
         if (batch.length === 0) {
-            timeoutIdsRef.current.forEach((id) => clearTimeout(id));
-            timeoutIdsRef.current = [];
-            playedCountRef.current = 0;
-            queueRef.current = [];
-            isPlayingRef.current = false;
+            stopActivePlayback();
             return;
         }
 
@@ -72,8 +97,8 @@ export default function Player({ batch, clearSignal, viseme, setViseme, emotion,
 
         if (!isPlayingRef.current) {
             playNext();
-            
         }
+        // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [batch]);
 
     const decodeAudioData = (audio_base64) => {
@@ -111,14 +136,17 @@ export default function Player({ batch, clearSignal, viseme, setViseme, emotion,
     const playNext = async () => {
         if (queueRef.current.length === 0) {
             isPlayingRef.current = false;
-            setPose("default");
-            setCharacter("normal")
-            setEmotion("neutral")
+            activeSourceRef.current = null;
+            setPose("idle");
+            setCharacter("normal");
+            setEmotion("neutral");
+            setViseme("sil");
+            setPhoneme("");
             return;
         }
 
         const item = queueRef.current.shift();
-        if (!item) {
+        if (!item || !item.audio_base64) {
             playNext();
             return;
         }
@@ -136,9 +164,19 @@ export default function Player({ batch, clearSignal, viseme, setViseme, emotion,
             const audioBuffer = audioCtx.createBuffer(1, floatArray.length, sampleRate);
             audioBuffer.copyToChannel(floatArray, 0);
 
+            if (activeSourceRef.current) {
+                try {
+                    activeSourceRef.current.onended = null;
+                    activeSourceRef.current.stop();
+                } catch {
+                    // Ignore if already stopped
+                }
+            }
+
             const source = audioCtx.createBufferSource();
             source.buffer = audioBuffer;
             source.connect(audioCtx.destination);
+            activeSourceRef.current = source;
 
             // Schedule audio 50ms into the future so timeouts can align perfectly.
             // This small lookahead eliminates the wake-up stutter on first play.
@@ -149,7 +187,7 @@ export default function Player({ batch, clearSignal, viseme, setViseme, emotion,
             const metaId = setTimeout(() => {
                 setText(item.text || "");
                 setEmotion(item.emotion || "neutral");
-                setPose(item.pose || "B_M_P");
+                setPose(item.pose || "idle");
                 setCharacter(item.character || "normal");
             }, LOOKAHEAD_MS);
             timeoutIdsRef.current.push(metaId);
@@ -164,7 +202,7 @@ export default function Player({ batch, clearSignal, viseme, setViseme, emotion,
 
                     const startId = setTimeout(() => {
                         setPhoneme(ph.phoneme);
-                        setViseme(PHONEME_TO_VISEME[ph.phoneme] || "");
+                        setViseme(resolveViseme(ph.phoneme));
                     }, startDelay);
 
                     const endId = setTimeout(() => {
@@ -176,8 +214,13 @@ export default function Player({ batch, clearSignal, viseme, setViseme, emotion,
                 });
             }
 
+            source.onended = () => {
+                if (activeSourceRef.current === source) {
+                    activeSourceRef.current = null;
+                }
+                playNext();
+            };
             source.start(startAt);
-            source.onended = () => { playNext(); };
             isPlayingRef.current = true;
 
         } catch (err) {
