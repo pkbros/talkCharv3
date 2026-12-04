@@ -1,28 +1,59 @@
-// src/App.jsx
-import React, { useState } from "react";
-import Chat from "./chat/Chat";
-import Player from "./renderer/Player";
-// import Character from "./Character/Character";
-import Character2 from "./Character2/Character2";
+import { useState } from "react";
+import InterviewRoom from "./pages/InterviewRoom";
+import ScorecardScreen from "./pages/ScorecardScreen";
+import SetupScreen from "./pages/SetupScreen";
 
-
+/**
+ * Top-level 3-screen state machine for TalkChar v4 AI Technical Interviewer:
+ * "setup" -> "interview" -> "scorecard".
+ */
 export default function App() {
-  const [batch, setBatch] = useState([]);
-  const [viseme, setViseme] = useState("sil");
-  const [emotion, setEmotion] = useState("neutral");
-  const [pose, setPose] = useState("default");
-  const [character, setCharacter] = useState("normal");
+  const [screen, setScreen] = useState("setup");
+  const [sessionData, setSessionData] = useState(null);
+  const [scorecardData, setScorecardData] = useState(null);
+  const [transcriptLog, setTranscriptLog] = useState([]);
 
-  return (
-    <div style={{display: "flex", width: '100%', height: '100vh'}}>
-      <div style={{ width: "30%"}}>
-      <Chat onBatchReady={setBatch} />
-      <Player batch={batch} viseme={viseme} setViseme={setViseme} emotion={emotion} setEmotion={setEmotion} pose={pose} setPose={setPose} character={character} setCharacter={setCharacter}/>
-      </div>
-      <div style={{backgroundColor: "#bf9595", width: "70%",height: "100vh"}}>
-        {/* <Character  viseme={viseme} pose={pose} emotion={emotion}/> */}
-        <Character2 viseme={viseme} pose={pose} emotion={emotion} character={character}/>
-      </div>
-    </div>
-  );
+  const handleSessionStarted = (startedSession) => {
+    setSessionData(startedSession);
+    setScorecardData(null);
+    setTranscriptLog([]);
+    setScreen("interview");
+  };
+
+  const handleEvaluationComplete = (scorecard) => {
+    setScorecardData(scorecard);
+    setScreen("scorecard");
+  };
+
+  const handleStartNewInterview = () => {
+    setSessionData(null);
+    setScorecardData(null);
+    setTranscriptLog([]);
+    setScreen("setup");
+  };
+
+  if (screen === "interview" && sessionData) {
+    return (
+      <InterviewRoom
+        key={sessionData.session_id}
+        sessionData={sessionData}
+        transcriptLog={transcriptLog}
+        setTranscriptLog={setTranscriptLog}
+        onEvaluationComplete={handleEvaluationComplete}
+      />
+    );
+  }
+
+  if (screen === "scorecard" && scorecardData && sessionData) {
+    return (
+      <ScorecardScreen
+        scorecardData={scorecardData}
+        sessionData={sessionData}
+        transcriptLog={transcriptLog}
+        onStartNewInterview={handleStartNewInterview}
+      />
+    );
+  }
+
+  return <SetupScreen onSessionStarted={handleSessionStarted} />;
 }

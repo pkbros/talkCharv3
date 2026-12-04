@@ -1,235 +1,315 @@
-# =============================================================================
-# llm_service.py
-# =============================================================================
-# PURPOSE:
-#   Handles all communication with the LLM (Groq + Llama).
-#   Streams the response token by token, assembles complete JSONL lines,
-#   validates them, and yields clean sentence dicts one at a time.
-#
-# WHY STREAMING?
-#   Without streaming, we'd wait for the ENTIRE LLM response before doing
-#   anything. With streaming, we get the first sentence in ~300ms and can
-#   immediately start the TTS pipeline for it — while the LLM is still
-#   writing sentences 2, 3, 4...
-#   This makes the character feel instant and alive, not laggy.
-#
-# OUTPUT:
-#   An async generator that yields dicts like:
-#   {"text": "Hey there!", "emotion": "happy", "pose": "wave"}
-#
-# CALLED BY: main.py (the WebSocket server)
-# =============================================================================
+"""Vertex AI (google-genai) LLM service for resume parsing, live JSONL streaming, and evaluation."""
+
+from __future__ import annotations
 
 import asyncio
 import json
-import os
-from dotenv import load_dotenv
-from groq import AsyncGroq
-from llm_prompts import SYSTEM_PROMPT, EMOTIONS, POSES, CHARACTERS
+import re
+from collections.abc import AsyncIterator
+from typing import Any
 
-# load_dotenv() reads your .env file and loads the variables into the environment.
-# After this line, os.getenv("GROQ_API_KEY") will return your actual key.
-load_dotenv()
+from google.genai import types
 
-# Fetch the Groq API key from the environment.
-# We fail loudly here (at startup) rather than getting a cryptic error mid-conversation.
-GROQ_API_KEY = os.getenv("GROQ_API_KEY")
-if not GROQ_API_KEY:
-    raise ValueError("🚨 GROQ_API_KEY is missing! Add it to your backend/.env file.")
+try:
+    from .config import get_genai_client, get_settings
+    from .interview_prompts import (
+        build_evaluation_prompt,
+        build_interview_system_prompt,
+        build_resume_extraction_prompt,
+    )
+    from .schemas import (
+        DIFFICULTIES,
+        EMOTIONS,
+        POSES,
+        ResumeBlueprint,
+        ScorecardResponse,
+    )
+    from .session_store import InterviewSession
+except ImportError:
+    from config import get_genai_client, get_settings
+    from interview_prompts import (
+        build_evaluation_prompt,
+        build_interview_system_prompt,
+        build_resume_extraction_prompt,
+    )
+    from schemas import (
+        DIFFICULTIES,
+        EMOTIONS,
+        POSES,
+        ResumeBlueprint,
+        ScorecardResponse,
+    )
+    from session_store import InterviewSession
 
-# The Groq model to use.
-# "llama-3.1-8b-instant" = very fast, good quality, free tier friendly.
-# Change to "llama-3.3-70b-versatile" for smarter but slower responses.
-LLM_MODEL = "llama-3.3-70b-versatile"
-
-# Create the async Groq client. "Async" means it works with Python's async/await
-# system so it doesn't block the server while waiting for a response.
-client = AsyncGroq(api_key=GROQ_API_KEY)
+_MISSING_COMMA_RE = re.compile(r'"\s+"(text|emotion|pose)"')
+_CLIENT_CACHE: dict[tuple[str, str], Any] = {}
+_ORIGINAL_GET_GENAI_CLIENT = get_genai_client
 
 
-# ─── HELPER: FIX COMMON LLM FORMATTING MISTAKES ───────────────────────────────
+def _get_client() -> Any:
+    """Reuse a warm Vertex AI client per (project, location) while honoring test mocks."""
+    if get_genai_client is not _ORIGINAL_GET_GENAI_CLIENT:
+        return get_genai_client()
+    settings = get_settings()
+    key = (settings.GOOGLE_CLOUD_PROJECT, settings.GOOGLE_CLOUD_LOCATION)
+    client = _CLIENT_CACHE.get(key)
+    if client is None:
+        client = get_genai_client()
+        _CLIENT_CACHE[key] = client
+    return client
 
-def _fix_missing_commas(line: str) -> str:
-    """
-    LLMs sometimes forget to put commas between JSON key-value pairs.
-    This catches the most common patterns before we try to parse.
 
-    Example of what this fixes:
-      Input:  {"text": "Hello" "emotion": "happy", "pose": "idle"}
-                              ↑ missing comma!
-      Output: {"text": "Hello", "emotion": "happy", "pose": "idle"}
-    """
-    # These are the three places a comma is most often forgotten.
-    # We check for a closing quote followed immediately by a space + opening quote-key.
-    line = line.replace('" "emotion"', '", "emotion"')
-    line = line.replace('" "pose"',    '", "pose"')
-    line = line.replace('" "text"',    '", "text"')
+def _extract_chunk_text(chunk: Any) -> str:
+    """Extract non-thought text deltas from a streaming GenerateContentResponse chunk."""
+    candidates = getattr(chunk, "candidates", None) or []
+    parts_text: list[str] = []
+    for candidate in candidates:
+        content = getattr(candidate, "content", None)
+        parts = getattr(content, "parts", None) or []
+        for part in parts:
+            if getattr(part, "thought", False):
+                continue
+            text = getattr(part, "text", None)
+            if text:
+                parts_text.append(text)
+    if parts_text:
+        return "".join(parts_text)
+    text = getattr(chunk, "text", None)
+    return text or ""
+
+
+def _repair_json_line(raw: str) -> str | None:
+    """Strip markdown fences/noise and repair minor JSON formatting glitches."""
+    line = raw.strip()
+    if not line:
+        return None
+    if line.startswith("```"):
+        return None
+    if line.startswith(("- ", "* ")) and "{" in line:
+        line = line[2:].strip()
+    if line.endswith("},"):
+        line = line[:-1].strip()
+    if not line.startswith("{"):
+        brace_idx = line.find("{")
+        if brace_idx == -1:
+            return None
+        line = line[brace_idx:]
+    line = _MISSING_COMMA_RE.sub(r'", "\1"', line)
     return line
 
 
-# ─── HELPER: VALIDATE A PARSED JSON DICT ──────────────────────────────────────
-
-def _validate(data: dict) -> dict | None:
-    """
-    Check a parsed JSON dict from the LLM and fix anything we can.
-    Returns the cleaned dict if it's usable, or None if it's too broken.
-
-    Three checks:
-      1. "text" must exist and be a non-empty string. If not → discard.
-      2. "emotion" must be in our allowed list. If not → reset to "neutral".
-      3. "pose" must be in our allowed list. If not → reset to "idle".
-    """
-
-    # Check 1: We can't do anything without text to speak.
-    text = data.get("text", "")
-    if not isinstance(text, str) or not text.strip():
-        print(f"⚠️  [LLM] Dropped line — missing or empty 'text': {data}")
+def _validate_sentence_payload(data: Any) -> dict[str, str] | None:
+    """Validate and normalize a parsed JSONL line into {text, emotion, pose}."""
+    if not isinstance(data, dict):
         return None
 
-    # Check 2: Validate emotion. LLMs sometimes hallucinate values like "calm",
-    # "cheerful", "excited-but-not-too-much", etc. We silently fix them.
-    if data.get("emotion") not in EMOTIONS:
-        print(f"⚠️  [LLM] Unknown emotion '{data.get('emotion')}' → using 'neutral'")
-        data["emotion"] = "neutral"
+    text = data.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
 
-    # Check 3: Validate pose. Same issue — hallucinated values like "shock", "run".
-    if data.get("pose") not in POSES:
-        print(f"⚠️  [LLM] Unknown pose '{data.get('pose')}' → using 'idle'")
-        data["pose"] = "idle"
+    raw_emotion = data.get("emotion")
+    emotion = raw_emotion if raw_emotion in EMOTIONS else "neutral"
 
-    # Check 4: Validate pose. Same issue — hallucinated values like "shock", "run".
-    if data.get("character") not in CHARACTERS:
-        print(f"⚠️  [LLM] Unknown character '{data.get('character')}' → using 'normal'")
-        data["character"] = "normal"
+    raw_pose = data.get("pose")
+    pose = raw_pose if raw_pose in POSES else "idle"
 
-    return data
+    return {
+        "text": text.strip(),
+        "emotion": emotion,
+        "pose": pose,
+    }
 
 
-# ─── MAIN FUNCTION ────────────────────────────────────────────────────────────
+def _parse_jsonl_line(raw: str) -> dict[str, str] | None:
+    """Parse and validate a single raw line from the JSONL stream."""
+    repaired = _repair_json_line(raw)
+    if repaired is None:
+        return None
+    try:
+        parsed = json.loads(repaired)
+    except json.JSONDecodeError:
+        return None
+    return _validate_sentence_payload(parsed)
 
-async def generate_response(user_message: str, conversation_history: list = None):
-    """
-    Send a user message to the LLM and stream back sentence dicts one at a time.
 
-    This is an ASYNC GENERATOR — it uses "yield" instead of "return".
-    The caller (main.py) loops over it with:
-        async for sentence in generate_response(text):
-            ...
-
-    Args:
-        user_message:         What the user typed or said.
-        conversation_history: Optional list of previous turns for multi-turn memory.
-                              Format: [{"role": "user", "content": "..."}, ...]
-
-    Yields:
-        dict — one validated sentence, e.g.:
-        {"text": "Oh, interesting!", "emotion": "surprised", "pose": "idle"}
-    """
-
-    print(f"\n🧠 [LLM] New request: {user_message!r}")
-
-    # Build the messages list for the API call.
-    # Structure: [system prompt] + [past conversation] + [new user message]
-    #
-    # The system prompt always goes first — it's the character's "brain config".
-    messages = [{"role": "system", "content": SYSTEM_PROMPT}]
-
-    # If we have conversation history, inject it between system prompt and new message.
-    # This gives the LLM memory of what was said before.
-    if conversation_history:
-        messages.extend(conversation_history)
-
-    # Add the current user message at the very end.
-    messages.append({"role": "user", "content": user_message})
-
-    # ── Open a streaming connection to Groq ──────────────────────────────────
-    # stream=True means Groq sends us tokens as they're generated,
-    # rather than waiting for the full response.
-    stream = await client.chat.completions.create(
-        model=LLM_MODEL,
-        messages=messages,
-        stream=True,
-        temperature=0.8,    # Controls creativity. 0.0 = robotic, 1.0 = chaotic. 0.8 = natural.
-        max_tokens=1024,    # Max total tokens in the response. Prevents runaway long replies.
+def _append_turn(
+    contents: list[types.Content],
+    gemini_role: str,
+    text: str,
+) -> None:
+    """Append a turn to Gemini contents, merging consecutive turns of the same role."""
+    cleaned = text.strip()
+    if not cleaned:
+        return
+    if contents and contents[-1].role == gemini_role:
+        contents[-1].parts.append(types.Part.from_text(text=cleaned))
+        return
+    contents.append(
+        types.Content(
+            role=gemini_role,
+            parts=[types.Part.from_text(text=cleaned)],
+        )
     )
 
-    # ── Buffer: accumulate tokens until we have a complete line ───────────────
-    # The LLM sends tiny pieces at a time. For example, the line:
-    #   {"text": "Hey!", "emotion": "happy", "pose": "wave"}
-    # might arrive as: '{"t'  →  'ext":'  →  ' "Hey!'  →  '", "emot'  → ...
-    #
-    # We add each piece to this buffer. When we see a newline character (\n),
-    # we know we have a complete JSON line and can try to parse it.
+
+def _build_turn_contents(
+    session: InterviewSession,
+    user_message: str | None,
+    is_greeting: bool,
+) -> list[types.Content]:
+    """Build valid alternating Gemini Content history for the current turn."""
+    contents: list[types.Content] = []
+    for item in session.history:
+        role = "model" if item.get("role") == "assistant" else "user"
+        _append_turn(contents, role, str(item.get("content", "")))
+
+    if contents and contents[0].role != "user":
+        contents.insert(
+            0,
+            types.Content(
+                role="user",
+                parts=[types.Part.from_text(text="Start the interview.")],
+            ),
+        )
+
+    if is_greeting:
+        greeting_trigger = (
+            f"Begin the interview now. Greet {session.candidate_name} for the "
+            f"{session.role} role and ask your opening question."
+        )
+        _append_turn(contents, "user", greeting_trigger)
+        return contents
+
+    cleaned_message = (user_message or "").strip()
+    if not cleaned_message:
+        raise ValueError("user_message must be non-empty when is_greeting is False.")
+
+    last_history = session.history[-1] if session.history else None
+    already_recorded = (
+        last_history is not None
+        and last_history.get("role") == "user"
+        and str(last_history.get("content", "")).strip() == cleaned_message
+    )
+    if not already_recorded:
+        _append_turn(contents, "user", cleaned_message)
+
+    return contents
+
+
+async def parse_resume_pdf(
+    pdf_bytes: bytes,
+    role: str,
+    difficulty: str,
+) -> ResumeBlueprint:
+    """Extract a structured ResumeBlueprint from raw PDF bytes using Vertex AI."""
+    if not isinstance(pdf_bytes, (bytes, bytearray)) or not bytes(pdf_bytes):
+        raise ValueError("Resume PDF bytes must not be empty.")
+    raw_bytes = bytes(pdf_bytes)
+    if not raw_bytes.startswith(b"%PDF"):
+        raise ValueError("Invalid resume file: expected PDF bytes starting with %PDF.")
+
+    cleaned_role = role.strip()
+    if not cleaned_role:
+        raise ValueError("Target role must not be empty.")
+    if difficulty not in DIFFICULTIES:
+        raise ValueError(
+            f"Invalid difficulty {difficulty!r}; expected one of {DIFFICULTIES}."
+        )
+
+    settings = get_settings()
+    client = _get_client()
+    prompt = build_resume_extraction_prompt(cleaned_role, difficulty)
+
+    response = await client.aio.models.generate_content(
+        model=settings.VERTEX_EVAL_MODEL,
+        contents=[
+            types.Part.from_bytes(data=raw_bytes, mime_type="application/pdf"),
+            prompt,
+        ],
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=ResumeBlueprint,
+            temperature=0.2,
+        ),
+    )
+
+    if isinstance(response.parsed, ResumeBlueprint):
+        return response.parsed
+    if response.text:
+        return ResumeBlueprint.model_validate_json(response.text)
+    raise RuntimeError("Vertex AI returned an empty response while parsing resume PDF.")
+
+
+async def stream_interview_turn(
+    session: InterviewSession,
+    user_message: str | None = None,
+    is_greeting: bool = False,
+) -> AsyncIterator[dict[str, str]]:
+    """Stream validated {text, emotion, pose} sentence dicts for one interview turn."""
+    settings = get_settings()
+    client = _get_client()
+    system_prompt = build_interview_system_prompt(session)
+    contents = _build_turn_contents(session, user_message, is_greeting)
+
+    stream = await client.aio.models.generate_content_stream(
+        model=settings.VERTEX_INTERVIEW_MODEL,
+        contents=contents,
+        config=types.GenerateContentConfig(
+            system_instruction=system_prompt,
+            thinking_config=types.ThinkingConfig(thinking_budget=0),
+            temperature=0.7,
+            max_output_tokens=512,
+        ),
+    )
+
     buffer = ""
-
-    async for chunk in stream:
-        # Each chunk from Groq contains a tiny piece of the response text.
-        # chunk.choices[0].delta.content is the new text in this chunk.
-        # It can be None at the end-of-stream, so we guard against that.
-        content = chunk.choices[0].delta.content
-        if not content:
-            continue  # Skip empty chunks (usually the final end-of-stream signal)
-
-        # Append the new piece to our running buffer.
-        buffer += content
-
-        # Check if we now have at least one complete line.
-        # The LLM is supposed to end each JSON object with a newline character.
-        if "\n" not in buffer:
-            continue  # No complete line yet — keep buffering
-
-        # Split on newlines. If buffer = 'line1\nline2\npartial', we get:
-        #   lines = ['line1', 'line2', 'partial']
-        lines = buffer.split("\n")
-
-        # The last element might be an incomplete line (no closing \n yet).
-        # We put it back in the buffer and process everything else.
-        buffer = lines.pop()  # lines is now ['line1', 'line2'], buffer = 'partial'
-
-        for line in lines:
-            line = line.strip()
-
-            # Skip blank lines — LLMs sometimes emit extra newlines.
-            if not line:
+    try:
+        async for chunk in stream:
+            delta = _extract_chunk_text(chunk)
+            if not delta:
                 continue
 
-            # Apply our defensive comma-fixing before attempting to parse.
-            line = _fix_missing_commas(line)
-
-            # Try to parse the line as JSON.
-            try:
-                data = json.loads(line)
-            except json.JSONDecodeError:
-                # The line is malformed JSON we can't fix. Log it and move on.
-                # We do NOT crash the whole stream for one bad line.
-                print(f"⚠️  [LLM] Unparseable line (skipping): {line!r}")
+            buffer += delta
+            if "\n" not in buffer:
                 continue
 
-            # Validate and fix the parsed dict.
-            validated = _validate(data)
-            if validated:
-                print(f"✅ [LLM] Sentence ready → {validated}")
-                yield validated  # ← Hand this sentence to main.py for TTS processing
+            lines = buffer.split("\n")
+            buffer = lines.pop()
 
-    # ── Flush the buffer after the stream ends ────────────────────────────────
-    # The LLM's final line might not end with a newline character.
-    # If the buffer has anything left after the loop, process it now.
-    if buffer.strip():
-        line = _fix_missing_commas(buffer.strip())
-        try:
-            data = json.loads(line)
-            validated = _validate(data)
-            if validated:
-                print(f"✅ [LLM] Final sentence (from buffer) → {validated}")
+            for line in lines:
+                validated = _parse_jsonl_line(line)
+                if validated is not None:
+                    yield validated
+
+        if buffer.strip():
+            validated = _parse_jsonl_line(buffer)
+            if validated is not None:
                 yield validated
-        except json.JSONDecodeError:
-            print(f"⚠️  [LLM] Could not parse final buffer: {line!r}")
+    except asyncio.CancelledError:
+        aclose = getattr(stream, "aclose", None)
+        if callable(aclose):
+            await aclose()
+        raise
 
 
-# runner to test it right here:
-async def main():
-    async for item in generate_response("Who are you?"):
-        print("Got: ", item)
+async def evaluate_interview(session: InterviewSession) -> ScorecardResponse:
+    """Evaluate a completed interview session into a structured ScorecardResponse."""
+    settings = get_settings()
+    client = _get_client()
+    prompt = build_evaluation_prompt(session)
 
-if __name__ == "__main__":
-    asyncio.run(main())
+    response = await client.aio.models.generate_content(
+        model=settings.VERTEX_EVAL_MODEL,
+        contents=prompt,
+        config=types.GenerateContentConfig(
+            response_mime_type="application/json",
+            response_schema=ScorecardResponse,
+            temperature=0.2,
+        ),
+    )
+
+    if isinstance(response.parsed, ScorecardResponse):
+        return response.parsed
+    if response.text:
+        return ScorecardResponse.model_validate_json(response.text)
+    raise RuntimeError("Vertex AI returned an empty response during interview evaluation.")

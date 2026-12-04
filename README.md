@@ -1,352 +1,174 @@
-#  AVNI: Animated Vector Neural Interface
+# TalkChar v4 — AI Technical Interviewer
 
-> A real-time animated AI character that listens, thinks, and speaks with natural emotions and gestures.
+> A real-time, voice-driven AI technical interviewer featuring resume-grounded probing, Vertex AI streaming JSONL responses, Cartesia `sonic-3` speech synthesis with phoneme lip-sync, mid-turn barge-in interruption, and a procedural 2D SVG studio avatar.
 
-![Status](https://img.shields.io/badge/status-stable-green) ![License](https://img.shields.io/badge/license-MIT-blue)
+## Overview
 
-## ✨ Features
+TalkChar v4 conducts structured, adaptive technical interviews across five stages (`intro` → `resume_probe` → `deep_dive` → `behavioral` → `wrap_up`) calibrated to three strictness levels (`standard`, `strict`, `bar_raiser`):
 
-- **Live Character Animation** – Watch a 2D animated character respond in real-time with realistic lip-sync
-- **AI-Powered Responses** – Leverages Groq's Llama LLM for intelligent, contextual conversations
-- **Emotional Expression** – Character conveys emotions (neutral, happy, sad, etc.) through voice and pose
-- **Natural Speech** – Cartesia TTS generates expressive, high-quality audio with precise phoneme timing
-- **Streaming Pipeline** – No lag: LLM generates → TTS synthesizes → frontend renders, all in parallel
-- **Voice Input** – Chat with the character using your microphone
-- **Conversation Memory** – Multi-turn dialogue with full conversation history
+1. **Setup & Resume Parsing (`SetupScreen`)** — Upload a candidate PDF resume, select or enter a target role, and choose interview strictness. Vertex AI extracts a structured `ResumeBlueprint` (claimed projects, metrics, tech stack, weak spots, and targeted probes).
+2. **Live Studio Interview (`InterviewRoom`)** — Persistent WebSocket session streaming sentence-level JSONL from Vertex AI into Cartesia `sonic-3` TTS (`pcm_f32le` @ 44100 Hz + phoneme timestamps), driving a 2D procedural SVG avatar (`InterviewerAvatar`) with real-time visemes, 6 emotions, 6 poses, micro-motion, Web Speech API voice capture, Spacebar Push-to-Talk, and barge-in interruption.
+3. **Post-Interview Evaluation (`ScorecardScreen`)** — Generates a grounded `ScorecardResponse` with an overall score, hiring signal, 4-axis rubric (`technical_depth`, `communication`, `problem_solving`, `resume_alignment`), strengths, red flags, question-by-question breakdown, and JSON/Markdown export.
 
-## 🏗️ Architecture
-
-AVNI follows a **streaming pipeline architecture** for minimal latency:
+## Architecture
 
 ```
-┌─────────────────┐
-│   React/Vite    │ (Frontend - Animation & UI)
-│   Web App       │
-└────────┬────────┘
-         │ WebSocket
-         │ (persistent two-way channel)
-         ▼
-┌─────────────────────────────────┐
-│   FastAPI WebSocket Server      │ (Backend Orchestrator)
-│       (main.py)                  │
-└────────┬────────────────────────┘
-         │
-    ┌────┴───┬──────────────┐
-    ▼        ▼              ▼
-  ┌───────┐ ┌────────┐ ┌──────────┐
-  │ Groq  │ │Cartesia│ │ Frontend │
-  │ Llama │ │   TTS  │ │ Renderer │
-  │  LLM  │ │        │ │          │
-  └───────┘ └────────┘ └──────────┘
+┌─────────────────────────┐
+│  React + Vite Frontend  │  SetupScreen ─▶ InterviewRoom ─▶ ScorecardScreen
+│  (2D SVG Avatar + Web   │  Web Audio PCM Player + Web Speech API + Barge-in
+│   Audio + Speech API)   │
+└───────────┬─────────────┘
+            │ REST (start / evaluate) + WebSocket (/ws/interview/{session_id})
+            ▼
+┌───────────────────────────────────────────┐
+│         FastAPI Backend (app.py)          │
+│  SessionStore + JSONL Turn Orchestrator   │
+└───────┬───────────────────────────┬───────┘
+        │                           │
+        ▼                           ▼
+┌───────────────────┐     ┌───────────────────────┐
+│ Vertex AI         │     │ Cartesia TTS          │
+│ (google-genai)    │     │ (sonic-3 SSE)         │
+│ - Resume PDF ->   │     │ - pcm_f32le @ 44100Hz │
+│   ResumeBlueprint │     │ - Phoneme timestamps  │
+│ - Streaming JSONL │     │ - Emotion/speed SSML  │
+│ - Eval Scorecard  │     │                       │
+└───────────────────┘     └───────────────────────┘
 ```
 
-### Why WebSocket?
-- **HTTP**: One request → one response → close connection
-- **WebSocket**: Persistent connection where the server can push data to the client anytime
+## Prerequisites
 
-This is crucial because we stream multiple sentence payloads as they become ready, without the frontend knowing how many are coming.
+- **Python 3.10+** (with `backend/.venv` or virtualenv)
+- **Node.js 18+**
+- **Google Cloud Vertex AI** project with Application Default Credentials (`gcloud auth application-default login`)
+- **Cartesia API Key** (`sonic-3` TTS access)
 
-### Pipeline Flow
-While the frontend **plays sentence 1**, the backend is already:
-1. Generating sentence 2 in the LLM
-2. Running TTS on sentence 3
-3. All stages run in parallel → feels instant and alive
-
-## 🚀 Quick Start
-
-### Prerequisites
-- **Python 3.10+** (backend)
-- **Node.js 18+** (frontend)
-- **Groq API Key** (free: https://console.groq.com)
-- **Cartesia API Key** 
+## Quick Start
 
 ### 1. Backend Setup
 
-```bash
+```powershell
 cd backend
-
-# Create a virtual environment
-python -m venv venv
-
-# Activate it
-# On Windows:
-venv\Scripts\activate
-# On macOS/Linux:
-source venv/bin/activate
-
-# Install dependencies
-pip install fastapi uvicorn python-dotenv groq cartesia
-
-# Create .env file with your API keys
-cat > .env << EOF
-GROQ_API_KEY=your_groq_key_here
-CARTESIA_API_KEY=your_cartesia_key_here
-EOF
-
-# Start the server
-python main.py
+python -m venv .venv
+.venv\Scripts\activate
+pip install -r requirements.txt
 ```
 
-The backend runs on `http://localhost:8000`
+Copy `backend/.env.example` to `backend/.env` and configure your credentials:
+
+```env
+GOOGLE_CLOUD_PROJECT=your-gcp-project-id
+GOOGLE_CLOUD_LOCATION=global
+VERTEX_INTERVIEW_MODEL=gemini-3.5-flash-lite
+VERTEX_EVAL_MODEL=gemini-3.8-flash
+
+CARTESIA_API_KEY=your-cartesia-api-key
+CARTESIA_VOICE_ID=6ccbfb76-1fc6-48f7-b71d-91ac6298247b
+CARTESIA_MODEL=sonic-3
+CARTESIA_LANGUAGE=en
+
+ENABLE_DEBUG_LOGS=true
+DEBUG_LOG_DIR=debug_logs
+```
+
+Start the FastAPI backend:
+
+```powershell
+cd backend
+.venv\Scripts\python.exe -m uvicorn app:app --reload --host 0.0.0.0 --port 8000
+```
+
+Health check: `GET http://localhost:8000/api/health` → `{"status": "ok"}`.
 
 ### 2. Frontend Setup
 
-```bash
+```powershell
 cd frontend
-
-# Install dependencies
 npm install
-
-# Start the development server
 npm run dev
 ```
 
-The frontend runs on `http://localhost:5173`
+Open `http://localhost:5173` in a Chromium-based browser for full Web Speech API voice capture (a text input drawer is also available in all browsers).
 
-### 3. Open in Browser
-Visit `http://localhost:5173` and start chatting!
+Optional frontend environment variables (`frontend/.env`):
+- `VITE_API_BASE_URL` (default: `http://localhost:8000`)
+- `VITE_WS_BASE_URL` (default: `ws://localhost:8000`)
 
-## 📁 Project Structure
+## Verification & Testing
+
+### End-to-End Smoke Test (Live Vertex AI + Cartesia)
+
+Runs a live `uvicorn` server on port `8011` (`SMOKE_TEST_PORT`), checks HTTP 400/404 validation edge cases, runs greeting + 4 multi-turn `user_answer` exchanges + mid-turn `interrupt` barge-in, evaluates the session scorecard, and prints per-turn TTFA metrics from `backend/debug_logs/`:
+
+```powershell
+backend\.venv\Scripts\python.exe backend\tests\smoke_test.py
+```
+
+### Frontend Lint & Production Build
+
+```powershell
+cd frontend
+npm run lint
+npm run build
+```
+
+## Project Structure
 
 ```
-talkCharv3/
+TalkCharV3/
 ├── backend/
-│   ├── main.py                 # WebSocket server orchestration
-│   ├── llm_service.py          # Groq Llama integration (streaming)
-│   ├── tts_service.py          # Cartesia TTS integration
-│   ├── llm_prompts.py          # Character personality & config
-│   ├── ProjectDetail.json      # Reserved for future extensibility
-│   └── .env                    # API keys (create this)
-│
+│   ├── app.py                  # FastAPI REST + WebSocket transport & turn orchestrator
+│   ├── config.py               # Environment settings & google-genai Vertex AI client factory
+│   ├── schemas.py              # Pydantic contracts (ResumeBlueprint, ScorecardResponse, enums)
+│   ├── session_store.py        # In-memory session & stage-progression state machine
+│   ├── interview_prompts.py    # Resume extraction, live JSONL, and evaluation prompts
+│   ├── llm_service.py          # Vertex AI PDF parsing, streaming JSONL parser, and scoring
+│   ├── tts_service.py          # Cartesia sonic-3 SSE client (timeout + bounded retry)
+│   ├── requirements.txt        # Python dependencies
+│   ├── .env.example            # Environment variable reference
+│   └── tests/
+│       └── smoke_test.py       # Standalone live E2E smoke test & TTFA latency reporter
 ├── frontend/
 │   ├── src/
-│   │   ├── App.jsx             # Main app component
-│   │   ├── chat/Chat.jsx       # Chat input & message handling
-│   │   ├── Character/
-│   │   │   └── Character.jsx   # 2D character renderer
-│   │   ├── renderer/
-│   │   │   ├── Player.jsx      # Animation player & phoneme sync
-│   │   │   └── viseme_map.js   # Phoneme↔viseme (mouth shape) mapping
-│   │   ├── VoiceInput/
-│   │   │   └── VoiceInput.jsx  # Microphone capture
-│   │   └── websockets/
-│   │       └── websocket.js    # WebSocket client
-│   ├── package.json
-│   ├── vite.config.js
-│   └── index.html
-│
+│   │   ├── App.jsx             # 3-screen state machine (setup -> interview -> scorecard)
+│   │   ├── pages/
+│   │   │   ├── SetupScreen.jsx
+│   │   │   ├── InterviewRoom.jsx
+│   │   │   └── ScorecardScreen.jsx
+│   │   ├── hooks/
+│   │   │   ├── useInterviewSocket.js
+│   │   │   ├── useAudioPlayer.js
+│   │   │   └── useVoiceCapture.js
+│   │   └── avatar/
+│   │       ├── InterviewerAvatar.jsx
+│   │       ├── useMicroMotion.js
+│   │       ├── visemeMap.js
+│   │       └── avatar.css
+│   └── package.json
 └── README.md
 ```
 
-## 🔌 Communication Protocol
+## API & WebSocket Protocol
 
-### Frontend → Backend (WebSocket Message)
+### REST Endpoints
 
-**Simple message** (no history):
-```json
-{
-  "text": "What is machine learning?"
-}
-```
+- `GET /api/health` → `{"status": "ok"}`
+- `POST /api/interview/start` (`multipart/form-data`: `resume` PDF, `role`, `difficulty`: `"standard" | "strict" | "bar_raiser"`)
+  - Returns: `{"session_id", "candidate_name", "blueprint_summary", "opening_stage"}`
+- `POST /api/interview/{session_id}/evaluate`
+  - Returns: `ScorecardResponse` (`overall_score`, `hiring_signal`, `rubric`, `strengths`, `red_flags`, `question_breakdown`)
 
-**With conversation history**:
-```json
-{
-  "text": "Tell me more about that",
-  "history": [
-    {"role": "user", "content": "What is machine learning?"},
-    {"role": "assistant", "content": "Machine learning is..."}
-  ]
-}
-```
+### WebSocket (`/ws/interview/{session_id}`)
 
-### Backend → Frontend (WebSocket Message)
+- **Client → Server:**
+  - `{"type": "start_greeting"}`
+  - `{"type": "user_answer", "text": "..."}`
+  - `{"type": "interrupt"}`
+- **Server → Client:**
+  - `{"type": "state", "state": "listening | thinking | speaking", "stage": "intro | resume_probe | deep_dive | behavioral | wrap_up"}`
+  - `{"type": "sentence", "turn_id": "...", "text": "...", "emotion": "...", "pose": "...", "audio_base64": "...", "sample_rate": 44100, "phonemes": [{"phoneme": "...", "start": 0.0, "end": 0.08}]}`
+  - `{"type": "turn_done", "turn_id": "...", "stage": "..."}`
+  - `{"type": "error", "message": "..."}`
 
-**For each sentence**:
-```json
-{
-  "type": "sentence",
-  "text": "Machine learning is a subset of AI.",
-  "emotion": "neutral",
-  "pose": "idle",
-  "audio_base64": "...",
-  "sample_rate": 44100,
-  "phonemes": [
-    {"phoneme": "M", "start": 0.0, "end": 0.08},
-    {"phoneme": "AH", "start": 0.08, "end": 0.15},
-    ...
-  ]
-}
-```
-
-**When done**:
-```json
-{
-  "type": "done"
-}
-```
-
-**On error**:
-```json
-{
-  "type": "error",
-  "message": "Something went wrong: ..."
-}
-```
-
-## ⚙️ Configuration
-
-### Character Personality
-Edit `backend/llm_prompts.py` to customize:
-- Character name and personality
-- Available emotions
-- Available poses
-- System prompt (character instructions)
-
-Example emotions: `neutral`, `happy`, `sad`, `surprised`, `angry`
-Example poses: `idle`, `wave`, `sit`, `stand`
-
-### Animation Customization
-- **Character visual**: Edit `frontend/src/Character/Character.jsx`
-- **Mouth shapes (visemes)**: Update `frontend/src/renderer/viseme_map.js`
-- **Animation timing**: Adjust in `frontend/src/renderer/Player.jsx`
-
-## 🔧 How It Works (Technical Deep Dive)
-
-### 1. LLM Streaming (llm_service.py)
-- Sends user message to Groq's Llama model
-- Receives response **token-by-token** (not waiting for full response)
-- Parses JSONL format: each line is `{"text": "...", "emotion": "...", "pose": "..."}`
-- Validates and fixes common LLM formatting errors
-- Yields sentences one at a time as they become complete
-
-### 2. TTS Processing (tts_service.py)
-- Takes each sentence dict from LLM
-- Maps our emotion names → Cartesia's emotion values ＋ speed ratios
-- Builds SSML-like transcript with emotion/speed tags
-- Calls Cartesia's streaming API with `add_phoneme_timestamps=True`
-- Collects audio chunks and phoneme events
-- Converts audio to base64 and packages with metadata
-
-### 3. WebSocket Orchestration (main.py)
-- Accepts WebSocket connection from frontend
-- Runs LLM and TTS stages **concurrently** using `asyncio`:
-  - LLM is async (doesn't block)
-  - TTS is blocking → runs in `ThreadPoolExecutor` background thread
-- Sends final payload to frontend as soon as each sentence is ready
-- Maintains connection throughout conversation
-
-### 4. Frontend Rendering (React)
-- Receives sentence payloads from WebSocket
-- Triggers character animation
-- Maps phonemes to visemes (mouth shapes)
-- Plays audio while syncing lip movement
-- Displays emotion and pose transitions
-
-## 🎮 Usage Examples
-
-### Chat Mode
-```
-User: "Hello! What's your name?"
-Character: [Animated speaking response with emotions]
-
-User: "Can you explain quantum computing?"
-Character: [Detailed explanation with natural expressions]
-```
-
-### Voice Input
-Click the microphone icon and speak naturally. Your voice is transcribed and sent to the character.
-
-### Multi-turn Conversation
-The character remembers previous messages in the conversation and can reference them.
-
-## 📊 Performance Considerations
-
-- **Latency**: First sentence typically appears in **300-500ms**
-- **Throughput**: Handles **concurrent users** (limited by API rate limits)
-- **Audio Quality**: 44100 Hz PCM f32le (high quality, ~200KB per 10 seconds)
-- **Animation**: 60 FPS smooth rendering on modern browsers
-
-## 🛠️ Troubleshooting
-
-### Backend issues:
-- **"GROQ_API_KEY is missing"**: Create `.env` file with your API key
-- **"CARTESIA_API_KEY is missing"**: Add Cartesia key to `.env`
-- **WebSocket connection refused**: Check backend is running on `localhost:8000`
-
-### Frontend issues:
-- **WebSocket connection failed**: Ensure CORS is enabled (it is by default)
-- **No character animation**: Check browser console for JavaScript errors
-- **Audio not playing**: Check browser audio permissions
-
-### Common fixes:
-```bash
-# Clear frontend cache
-rm -rf frontend/node_modules
-npm install
-
-# Restart backend fresh
-ctrl+c
-python main.py
-
-# Check environment variables
-cat backend/.env
-```
-
-## 🔐 Security Notes
-
-- **CORS**: Currently allows all origins. **For production**, replace `"*"` with your frontend URL in `main.py`
-- **API Keys**: Never commit `.env` files. Keep them local only
-- **Input validation**: All user inputs are sanitized before reaching the LLM
-
-## 🚀 Deployment
-
-### Backend (example: Railway or Heroku)
-```bash
-# In backend directory
-pip freeze > requirements.txt
-# Push to your platform with .env secrets configured
-```
-
-### Frontend (example: Vercel or Netlify)
-```bash
-cd frontend
-npm run build
-# Deploy the dist/ folder
-```
-
-**Important**: Update the frontend's WebSocket URL from `localhost:8000` to your production backend URL.
-
-## 🤝 Contributing
-
-This is a prototype project. Improvements welcome! Some ideas:
-- [ ] Multi-character support
-- [ ] Gesture recognition (wave hand to make character wave back)
-- [ ] Background music/environmental audio
-- [ ] 3D character models (Three.js integration)
-- [ ] Language support beyond English
-
-## 📝 License
-
-MIT License – Feel free to use and modify!
-
-## 🎯 Future Roadmap
-
-- **v4**: 3D character models with rig-based animation
-- **v5**: Real-time dialogue (voice input → live response without typing)
-- **v6**: Multi-language support with auto-translation
-- **v7**: Character customization (appearance, voice, personality)
-
-## 📚 References
-
-- [FastAPI Documentation](https://fastapi.tiangolo.com/)
-- [Groq API](https://console.groq.com)
-- [Cartesia TTS](https://cartesia.ai/)
-- [React Documentation](https://react.dev)
-- [WebSocket Protocol](https://www.rfc-editor.org/rfc/rfc6455)
-
----
-
-**Made with ❤️ as an experiment in AI-powered interactive characters**
-
-Questions? Check out the inline code comments in `backend/main.py` – it's extensively documented!
+**Allowed Avatar Emotions (6):** `neutral`, `warm`, `skeptical`, `thinking`, `impressed`, `serious`  
+**Allowed Avatar Poses (6):** `idle`, `listening`, `note_taking`, `thinking`, `explaining`, `probing`
