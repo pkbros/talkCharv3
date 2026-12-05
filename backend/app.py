@@ -32,6 +32,14 @@ app.add_middleware(
 
 executor = ThreadPoolExecutor(max_workers=4)
 _difficulty_adapter = TypeAdapter(Difficulty)
+_QUEUE_SENTINEL = object()
+
+
+class _ProducerError:
+    """Wrapper to propagate exceptions from the LLM producer task to the TTS consumer."""
+
+    def __init__(self, exc: BaseException) -> None:
+        self.exc = exc
 
 
 def _stage_value(stage: Stage | str) -> str:
@@ -130,6 +138,7 @@ async def start_interview(
         candidate_name=session.candidate_name,
         blueprint_summary=blueprint.summary,
         opening_stage=session.stage,
+        tech_stack=blueprint.tech_stack,
     )
 
 
@@ -191,33 +200,134 @@ async def interview_websocket(websocket: WebSocket, session_id: str) -> None:
                 pass
         active_turn_task = None
 
-    async def _run_turn(turn_id: str, is_greeting: bool, user_text: str | None) -> None:
+    async def _run_turn(
+        turn_id: str,
+        is_greeting: bool,
+        user_text: str | None,
+        silence_nudge_level: int | None = None,
+        tentative: bool = False,
+    ) -> None:
         turn_start = time.perf_counter()
         spoken_sentences: list[str] = []
         llm_first_sentence_ms: float | None = None
         tts_first_audio_ms: float | None = None
         total_ttfa_ms: float | None = None
         sent_speaking = False
+        committed = not tentative
         current_task = asyncio.current_task()
         loop = asyncio.get_running_loop()
+        sentence_queue: asyncio.Queue[dict[str, Any] | object] = asyncio.Queue(maxsize=4)
+        producer_task: asyncio.Task[None] | None = None
+
+        async def _produce_sentences() -> None:
+            nonlocal llm_first_sentence_ms
+            try:
+                async for sentence_data in stream_interview_turn(
+                    session,
+                    user_message=user_text,
+                    is_greeting=is_greeting,
+                    silence_nudge_level=silence_nudge_level,
+                    tentative=tentative,
+                ):
+                    if llm_first_sentence_ms is None:
+                        llm_first_sentence_ms = round(
+                            (time.perf_counter() - turn_start) * 1000, 2
+                        )
+                    await sentence_queue.put(sentence_data)
+            except asyncio.CancelledError:
+                raise
+            except BaseException as exc:
+                await sentence_queue.put(_ProducerError(exc))
+            else:
+                await sentence_queue.put(_QUEUE_SENTINEL)
 
         try:
-            await _send_ws(
-                {
-                    "type": "state",
-                    "state": "thinking",
-                    "stage": _stage_value(session.stage),
-                }
-            )
+            if not tentative:
+                await _send_ws(
+                    {
+                        "type": "state",
+                        "state": "thinking",
+                        "stage": _stage_value(session.stage),
+                    }
+                )
 
-            async for sentence_data in stream_interview_turn(
-                session,
-                user_message=user_text,
-                is_greeting=is_greeting,
-            ):
-                if llm_first_sentence_ms is None:
-                    llm_first_sentence_ms = round(
-                        (time.perf_counter() - turn_start) * 1000, 2
+            producer_task = asyncio.create_task(_produce_sentences())
+
+            while True:
+                item = await sentence_queue.get()
+                if item is _QUEUE_SENTINEL:
+                    if tentative and not committed:
+                        await _log_event(
+                            log_file,
+                            "metric",
+                            {
+                                "event": "turn_hold",
+                                "turn_id": turn_id,
+                                "stage": _stage_value(session.stage),
+                                "reason": "empty_tentative_stream",
+                            },
+                        )
+                        await _send_ws(
+                            {
+                                "type": "turn_hold",
+                                "turn_id": turn_id,
+                                "emotion": "neutral",
+                                "pose": "nod_lean",
+                            }
+                        )
+                        return
+                    break
+                if isinstance(item, _ProducerError):
+                    raise item.exc
+
+                sentence_data = item  # type: ignore[assignment]
+                is_hold = sentence_data.get("action") == "hold"
+
+                if tentative and not committed and is_hold:
+                    if producer_task is not None and not producer_task.done():
+                        producer_task.cancel()
+                        try:
+                            await producer_task
+                        except asyncio.CancelledError:
+                            pass
+                    await _log_event(
+                        log_file,
+                        "metric",
+                        {
+                            "event": "turn_hold",
+                            "turn_id": turn_id,
+                            "stage": _stage_value(session.stage),
+                        },
+                    )
+                    await _send_ws(
+                        {
+                            "type": "turn_hold",
+                            "turn_id": turn_id,
+                            "emotion": sentence_data.get("emotion", "neutral"),
+                            "pose": sentence_data.get("pose", "nod_lean"),
+                        }
+                    )
+                    return
+
+                if is_hold:
+                    continue
+
+                if tentative and not committed:
+                    committed = True
+                    session_store.record_user_turn(session_id, user_text or "")
+                    await _send_ws(
+                        {
+                            "type": "turn_committed",
+                            "turn_id": turn_id,
+                            "text": user_text or "",
+                        }
+                    )
+                    await _send_ws(
+                        {
+                            "type": "state",
+                            "state": "thinking",
+                            "stage": _stage_value(session.stage),
+                        }
                     )
 
                 if current_task is not None and current_task.cancelling():
@@ -273,6 +383,7 @@ async def interview_websocket(websocket: WebSocket, session_id: str) -> None:
                     "total_ttfa_ms": total_ttfa_ms,
                     "sentences_count": len(spoken_sentences),
                     "stage": _stage_value(session.stage),
+                    "silence_nudge_level": silence_nudge_level,
                 },
             )
             await _send_ws(
@@ -315,6 +426,14 @@ async def interview_websocket(websocket: WebSocket, session_id: str) -> None:
                 )
             except Exception:
                 pass
+        finally:
+            if producer_task is not None and not producer_task.done():
+                producer_task.cancel()
+            if producer_task is not None:
+                try:
+                    await producer_task
+                except asyncio.CancelledError:
+                    pass
 
     try:
         while True:
@@ -350,11 +469,18 @@ async def interview_websocket(websocket: WebSocket, session_id: str) -> None:
                     )
                     continue
 
+                tentative = bool(msg.get("tentative", False))
                 await _cancel_active_turn()
-                session_store.record_user_turn(session_id, clean_text)
+                if not tentative:
+                    session_store.record_user_turn(session_id, clean_text)
                 active_turn_id = uuid.uuid4().hex[:12]
                 active_turn_task = asyncio.create_task(
-                    _run_turn(active_turn_id, is_greeting=False, user_text=clean_text)
+                    _run_turn(
+                        active_turn_id,
+                        is_greeting=False,
+                        user_text=clean_text,
+                        tentative=tentative,
+                    )
                 )
 
             elif msg_type == "interrupt":
@@ -378,6 +504,33 @@ async def interview_websocket(websocket: WebSocket, session_id: str) -> None:
                         "state": "listening",
                         "stage": _stage_value(session.stage),
                     }
+                )
+
+            elif msg_type == "silence_nudge":
+                level = msg.get("level")
+                if type(level) is not int or level not in (1, 2):
+                    await _send_ws(
+                        {
+                            "type": "error",
+                            "message": "silence_nudge level must be 1 or 2.",
+                        }
+                    )
+                    continue
+
+                await _cancel_active_turn()
+                nudge_text: str | None = None
+                if level == 2:
+                    nudge_text = "[Candidate did not respond within the allotted time]"
+                    session_store.record_user_turn(session_id, nudge_text)
+
+                active_turn_id = uuid.uuid4().hex[:12]
+                active_turn_task = asyncio.create_task(
+                    _run_turn(
+                        active_turn_id,
+                        is_greeting=False,
+                        user_text=nudge_text,
+                        silence_nudge_level=level,
+                    )
                 )
 
             else:

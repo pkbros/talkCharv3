@@ -20,6 +20,7 @@
 /* Independent transform pivots */
 .interviewer-avatar .ia-torso-layer {
   transform-origin: 492px 620px;
+  transform: var(--ia-torso-transform, none);
   will-change: transform;
 }
 
@@ -35,7 +36,7 @@
 
 .interviewer-avatar .ia-pupils-layer {
   transform-origin: 491px 192px;
-  transition: transform 90ms ease-out;
+  will-change: transform;
 }
 
 .interviewer-avatar .ia-eye-group {

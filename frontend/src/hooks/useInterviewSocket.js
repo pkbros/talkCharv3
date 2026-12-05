@@ -86,6 +86,25 @@ export function createTurnTracker() {
       }
       return { dropped: false };
     },
+    onTurnHold(turnId) {
+      if (turnId && cancelledTurnIds.has(turnId)) {
+        return { dropped: true };
+      }
+      if (!turnId || activeTurnId === turnId) {
+        activeTurnId = null;
+      }
+      requestSentAt = null;
+      return { dropped: false };
+    },
+    onTurnCommitted(turnId) {
+      if (turnId && cancelledTurnIds.has(turnId)) {
+        return { dropped: true };
+      }
+      if (turnId) {
+        activeTurnId = turnId;
+      }
+      return { dropped: false };
+    },
     reset() {
       activeTurnId = null;
       requestSentAt = null;
@@ -109,6 +128,8 @@ export function useInterviewSocket({
   sessionId,
   onSentence,
   onTurnDone,
+  onTurnHold,
+  onTurnCommitted,
   onStateChange,
   onError,
 } = {}) {
@@ -126,12 +147,16 @@ export function useInterviewSocket({
 
   const onSentenceRef = useRef(onSentence);
   const onTurnDoneRef = useRef(onTurnDone);
+  const onTurnHoldRef = useRef(onTurnHold);
+  const onTurnCommittedRef = useRef(onTurnCommitted);
   const onStateChangeRef = useRef(onStateChange);
   const onErrorRef = useRef(onError);
 
   useEffect(() => {
     onSentenceRef.current = onSentence;
     onTurnDoneRef.current = onTurnDone;
+    onTurnHoldRef.current = onTurnHold;
+    onTurnCommittedRef.current = onTurnCommitted;
     onStateChangeRef.current = onStateChange;
     onErrorRef.current = onError;
   });
@@ -180,12 +205,16 @@ export function useInterviewSocket({
   }, [sendJson]);
 
   const sendAnswer = useCallback(
-    (text) => {
+    (text, { tentative = false } = {}) => {
       const trimmed = typeof text === "string" ? text.trim() : "";
       if (!trimmed) {
         return false;
       }
-      const sent = sendJson({ type: "user_answer", text: trimmed });
+      const sent = sendJson({
+        type: "user_answer",
+        text: trimmed,
+        tentative: Boolean(tentative),
+      });
       if (sent) {
         trackerRef.current.markRequestSent(performance.now());
       }
@@ -198,6 +227,20 @@ export function useInterviewSocket({
     trackerRef.current.interrupt();
     return sendJson({ type: "interrupt" });
   }, [sendJson]);
+
+  const sendSilenceNudge = useCallback(
+    (level) => {
+      if (level !== 1 && level !== 2) {
+        return false;
+      }
+      const sent = sendJson({ type: "silence_nudge", level });
+      if (sent) {
+        trackerRef.current.markRequestSent(performance.now());
+      }
+      return sent;
+    },
+    [sendJson]
+  );
 
   useEffect(() => {
     clearReconnectTimer();
@@ -293,6 +336,18 @@ export function useInterviewSocket({
             onTurnDoneRef.current?.(data);
             break;
           }
+          case "turn_hold": {
+            const result = trackerRef.current.onTurnHold(data.turn_id);
+            if (result.dropped) return;
+            onTurnHoldRef.current?.(data);
+            break;
+          }
+          case "turn_committed": {
+            const result = trackerRef.current.onTurnCommitted(data.turn_id);
+            if (result.dropped) return;
+            onTurnCommittedRef.current?.(data);
+            break;
+          }
           case "error": {
             const message = data.message || "Interview server error.";
             setLastError(message);
@@ -364,6 +419,7 @@ export function useInterviewSocket({
     startGreeting,
     sendAnswer,
     sendInterrupt,
+    sendSilenceNudge,
     disconnect,
   };
 }

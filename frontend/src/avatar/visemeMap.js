@@ -128,6 +128,9 @@ export const INTERVIEWER_POSES = Object.freeze([
   "thinking",
   "explaining",
   "probing",
+  "arms_crossed",
+  "chin_rest",
+  "nod_lean",
 ]);
 
 /**

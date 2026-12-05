@@ -6,13 +6,6 @@ const BLINK_MAX_INTERVAL_MS = 5500;
 const BLINK_CLOSE_MS = 125;
 const DOUBLE_BLINK_GAP_MS = 135;
 const DOUBLE_BLINK_PROBABILITY = 0.22;
-const FRAME_INTERVAL_MS = 33;
-
-const DEFAULT_MOTION = {
-  torsoStyle: { transform: "translate3d(0px, 0px, 0) scaleY(1)" },
-  headStyle: { transform: "translate3d(0px, 0px, 0) rotate(0deg) scale(1)" },
-  gazeOffset: { x: 0, y: 0 },
-};
 
 function clamp(value, min, max) {
   return Math.max(min, Math.min(max, value));
@@ -56,15 +49,27 @@ function computeTargetPose(tMs, avatarState, emotion, pose) {
     headRotate *= 0.45;
   }
 
+  let torsoAmplitude = 1.0;
+
   if (pose === "thinking") {
     headRotate += 0.8;
   } else if (pose === "probing") {
     headScale = Math.max(headScale, 1.01);
+  } else if (pose === "arms_crossed") {
+    torsoAmplitude = 0.45;
+    headRotate -= 1.2;
+  } else if (pose === "chin_rest") {
+    headRotate += 1.1 + Math.sin(t * 0.42) * 0.75;
+    gazeX += 1.2 + Math.sin(t * 0.35) * 0.5;
+    gazeY += -1.35 + Math.cos(t * 0.3) * 0.35;
+  } else if (pose === "nod_lean") {
+    headScale = Math.max(headScale, 1.018);
+    headY += Math.pow(Math.max(0, Math.sin(t * 1.85)), 4) * 2.0;
   }
 
   return {
-    torsoY: -breath * 1.6,
-    torsoScaleY: 1 + breath * 0.0045,
+    torsoY: -breath * 1.6 * torsoAmplitude,
+    torsoScaleY: 1 + breath * 0.0045 * torsoAmplitude,
     headX,
     headY,
     headRotate,
@@ -75,25 +80,31 @@ function computeTargetPose(tMs, avatarState, emotion, pose) {
 }
 
 /**
- * Drives always-on procedural micro-motion for InterviewerAvatar:
- * breathing torso rhythm, state-aware head nods/tilts, natural eye blinks,
- * subtle gaze shifts, and viseme de-flicker (~35ms minimum hold).
+ * Drives always-on procedural micro-motion for InterviewerAvatar via direct
+ * DOM ref transforms at 60fps (zero React re-renders per frame), while keeping
+ * React state strictly for discrete eye blinks and ~35ms viseme de-flicker.
  *
  * @param {object} params
  * @param {string} [params.avatarState="listening"]
  * @param {string} [params.emotion="neutral"]
  * @param {string} [params.pose="idle"]
  * @param {string} [params.viseme="sil"]
+ * @param {import("react").RefObject<SVGGElement | null>} [params.torsoRef]
+ * @param {import("react").RefObject<SVGGElement | null>} [params.headRef]
+ * @param {import("react").RefObject<SVGGElement | null>} [params.pupilsRef]
+ * @returns {{ isBlinking: boolean, stableViseme: string }}
  */
 export function useMicroMotion({
   avatarState = "listening",
   emotion = "neutral",
   pose = "idle",
   viseme = "sil",
+  torsoRef,
+  headRef,
+  pupilsRef,
 } = {}) {
   const normalizedViseme = viseme || "sil";
 
-  const [motion, setMotion] = useState(DEFAULT_MOTION);
   const [isBlinking, setIsBlinking] = useState(false);
   const [stableViseme, setStableViseme] = useState(normalizedViseme);
 
@@ -102,7 +113,12 @@ export function useMicroMotion({
     stateRef.current = { avatarState, emotion, pose };
   }, [avatarState, emotion, pose]);
 
-  // Procedural breathing, head rhythm, and gaze drift via requestAnimationFrame.
+  const refsRef = useRef({ torsoRef, headRef, pupilsRef });
+  useEffect(() => {
+    refsRef.current = { torsoRef, headRef, pupilsRef };
+  }, [torsoRef, headRef, pupilsRef]);
+
+  // Procedural breathing, head rhythm, and gaze drift via 60fps requestAnimationFrame.
   useEffect(() => {
     if (
       typeof window === "undefined" ||
@@ -112,7 +128,6 @@ export function useMicroMotion({
     }
 
     let rafId = 0;
-    let lastEmitTime = 0;
     let lastFrameTime = performance.now();
     const current = {
       torsoY: 0,
@@ -146,20 +161,27 @@ export function useMicroMotion({
       current.gazeX += (target.gazeX - current.gazeX) * alpha;
       current.gazeY += (target.gazeY - current.gazeY) * alpha;
 
-      if (now - lastEmitTime >= FRAME_INTERVAL_MS) {
-        lastEmitTime = now;
-        setMotion({
-          torsoStyle: {
-            transform: `translate3d(0px, ${current.torsoY.toFixed(2)}px, 0) scaleY(${current.torsoScaleY.toFixed(4)})`,
-          },
-          headStyle: {
-            transform: `translate3d(${current.headX.toFixed(2)}px, ${current.headY.toFixed(2)}px, 0) rotate(${current.headRotate.toFixed(2)}deg) scale(${current.headScale.toFixed(4)})`,
-          },
-          gazeOffset: {
-            x: Number(current.gazeX.toFixed(2)),
-            y: Number(current.gazeY.toFixed(2)),
-          },
-        });
+      const {
+        torsoRef: curTorsoRef,
+        headRef: curHeadRef,
+        pupilsRef: curPupilsRef,
+      } = refsRef.current;
+
+      if (curTorsoRef?.current) {
+        const torsoTransform = `translate3d(0px, ${current.torsoY.toFixed(2)}px, 0) scaleY(${current.torsoScaleY.toFixed(4)})`;
+        curTorsoRef.current.style.transform = torsoTransform;
+        curTorsoRef.current.ownerSVGElement?.style.setProperty(
+          "--ia-torso-transform",
+          torsoTransform
+        );
+      }
+
+      if (curHeadRef?.current) {
+        curHeadRef.current.style.transform = `translate3d(${current.headX.toFixed(2)}px, ${current.headY.toFixed(2)}px, 0) rotate(${current.headRotate.toFixed(2)}deg) scale(${current.headScale.toFixed(4)})`;
+      }
+
+      if (curPupilsRef?.current) {
+        curPupilsRef.current.style.transform = `translate3d(${current.gazeX.toFixed(2)}px, ${current.gazeY.toFixed(2)}px, 0)`;
       }
 
       rafId = window.requestAnimationFrame(tick);
@@ -254,11 +276,7 @@ export function useMicroMotion({
   }, [normalizedViseme]);
 
   return {
-    torsoStyle: motion.torsoStyle,
-    headStyle: motion.headStyle,
-    gazeOffset: motion.gazeOffset,
     isBlinking,
-    eyeScaleY: isBlinking ? 0.08 : 1,
     stableViseme,
   };
 }

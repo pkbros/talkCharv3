@@ -1,13 +1,16 @@
-# TalkChar v4 — AI Technical Interviewer
+# TalkChar v4.1 — AI Technical Interviewer
 
-> A real-time, voice-driven AI technical interviewer featuring resume-grounded probing, Vertex AI streaming JSONL responses, Cartesia `sonic-3` speech synthesis with phoneme lip-sync, mid-turn barge-in interruption, and a procedural 2D SVG studio avatar.
+> A real-time, voice-driven AI technical interviewer featuring resume-grounded probing, pipelined Vertex AI streaming JSONL responses, Cartesia `sonic-3` speech synthesis with phoneme lip-sync, echo-guarded hands-free voice capture, mid-turn barge-in interruption, and a 60fps 9-pose 2D SVG studio avatar.
 
 ## Overview
 
-TalkChar v4 conducts structured, adaptive technical interviews across five stages (`intro` → `resume_probe` → `deep_dive` → `behavioral` → `wrap_up`) calibrated to three strictness levels (`standard`, `strict`, `bar_raiser`):
+TalkChar v4.1 conducts structured, adaptive technical interviews across five stages (`intro` → `resume_probe` → `deep_dive` → `behavioral` → `wrap_up`) calibrated to three strictness levels (`standard`, `strict`, `bar_raiser`):
 
-1. **Setup & Resume Parsing (`SetupScreen`)** — Upload a candidate PDF resume, select or enter a target role, and choose interview strictness. Vertex AI extracts a structured `ResumeBlueprint` (claimed projects, metrics, tech stack, weak spots, and targeted probes).
-2. **Live Studio Interview (`InterviewRoom`)** — Persistent WebSocket session streaming sentence-level JSONL from Vertex AI into Cartesia `sonic-3` TTS (`pcm_f32le` @ 44100 Hz + phoneme timestamps), driving a 2D procedural SVG avatar (`InterviewerAvatar`) with real-time visemes, 6 emotions, 6 poses, micro-motion, Web Speech API voice capture, Spacebar Push-to-Talk, and barge-in interruption.
+1. **Setup & Resume Parsing (`SetupScreen`)** — Upload a candidate PDF resume, select or enter a target role, and choose interview strictness. Vertex AI extracts a structured `ResumeBlueprint` (claimed projects, metrics, `tech_stack`, weak spots, and targeted probes), and clicking start synchronously unlocks `sharedAudioContext` to prevent browser autoplay blocks.
+2. **Live Studio Interview (`InterviewRoom`)** — Persistent WebSocket session with a pipelined LLM → TTS `asyncio.Queue` in `backend/app.py` for concurrent sentence generation and Cartesia `sonic-3` synthesis (`pcm_f32le` @ 44100 Hz + phoneme timestamps), driving a 9-pose, DOM-ref-driven 60fps 2D SVG avatar (`InterviewerAvatar` + `useMicroMotion.js`, zero `setState` in `rAF`).
+   - **Hands-Free Voice UX:** Auto-arms after a 250ms cooldown with `Mute Mic`/`Unmute Mic`, contextual `Done Speaking (Space)`, Spacebar Push-to-Talk when muted, and progressive `SpeechRecognitionPhrase` biasing from `tech_stack`.
+   - **Echo Guard & Barge-In:** `Headphones Mode` pauses the mic during AVNI's turn by default to prevent speaker echo, and enables live voice barge-in when toggled on with headphones.
+   - **Resilient Recovery:** Automatic `"network"` retry and `draft_saved` recovery strip (`[Keep Speaking]`, `[Send Now]`, `[Edit in Text Box]`).
 3. **Post-Interview Evaluation (`ScorecardScreen`)** — Generates a grounded `ScorecardResponse` with an overall score, hiring signal, 4-axis rubric (`technical_depth`, `communication`, `problem_solving`, `resume_alignment`), strengths, red flags, question-by-question breakdown, and JSON/Markdown export.
 
 ## Architecture
@@ -135,6 +138,8 @@ TalkCharV3/
 │   │   │   ├── SetupScreen.jsx
 │   │   │   ├── InterviewRoom.jsx
 │   │   │   └── ScorecardScreen.jsx
+│   │   ├── audio/
+│   │   │   └── sharedAudioContext.js
 │   │   ├── hooks/
 │   │   │   ├── useInterviewSocket.js
 │   │   │   ├── useAudioPlayer.js
@@ -154,7 +159,7 @@ TalkCharV3/
 
 - `GET /api/health` → `{"status": "ok"}`
 - `POST /api/interview/start` (`multipart/form-data`: `resume` PDF, `role`, `difficulty`: `"standard" | "strict" | "bar_raiser"`)
-  - Returns: `{"session_id", "candidate_name", "blueprint_summary", "opening_stage"}`
+  - Returns: `{"session_id", "candidate_name", "blueprint_summary", "opening_stage", "tech_stack"}`
 - `POST /api/interview/{session_id}/evaluate`
   - Returns: `ScorecardResponse` (`overall_score`, `hiring_signal`, `rubric`, `strengths`, `red_flags`, `question_breakdown`)
 
@@ -171,4 +176,4 @@ TalkCharV3/
   - `{"type": "error", "message": "..."}`
 
 **Allowed Avatar Emotions (6):** `neutral`, `warm`, `skeptical`, `thinking`, `impressed`, `serious`  
-**Allowed Avatar Poses (6):** `idle`, `listening`, `note_taking`, `thinking`, `explaining`, `probing`
+**Allowed Avatar Poses (9):** `idle`, `listening`, `note_taking`, `thinking`, `explaining`, `probing`, `arms_crossed`, `chin_rest`, `nod_lean`

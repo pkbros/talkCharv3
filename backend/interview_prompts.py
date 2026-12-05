@@ -151,6 +151,16 @@ def build_interview_system_prompt(session: InterviewSession) -> str:
         '  {"text": "<one short spoken sentence>", "emotion": "<emotion>", "pose": "<pose>"}\n'
         f'Allowed "emotion" values: {emotions_csv}\n'
         f'Allowed "pose" values: {poses_csv}\n'
+        "Pose guidance (choose the most expressive fit for each sentence):\n"
+        "  - idle: neutral resting default\n"
+        "  - listening: calm reception / transitions\n"
+        "  - note_taking: capturing metrics, claims, or red flags\n"
+        "  - thinking: processing complex architectural answers\n"
+        '  - explaining: framing system design questions, clarifying constraints, or closing remarks (NEVER use for shrugging / "I don\'t know")\n'
+        "  - probing: calling out gaps, demanding exact numbers\n"
+        "  - arms_crossed: skeptical Bar Raiser pushback, challenging hand-waving\n"
+        "  - chin_rest: weighing a nuanced answer before a tough follow-up\n"
+        "  - nod_lean: active engagement / acknowledging a strong technical point\n"
         'NEVER include a "character" key or any other key.\n'
         "Example valid response:\n"
         '{"text": "You mentioned cutting latency in half on that pipeline.", "emotion": "thinking", "pose": "note_taking"}\n'

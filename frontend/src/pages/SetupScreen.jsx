@@ -1,4 +1,5 @@
 import { useRef, useState } from "react";
+import { unlockSharedAudioContext } from "../audio/sharedAudioContext";
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || "http://localhost:8000";
 
@@ -109,6 +110,8 @@ export default function SetupScreen({ onSessionStarted }) {
   const handleSubmit = async (event) => {
     event.preventDefault();
     if (isSubmitting) return;
+
+    unlockSharedAudioContext();
 
     const trimmedRole = role.trim();
     if (!resumeFile) {

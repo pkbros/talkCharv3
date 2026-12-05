@@ -1,5 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { resolveViseme } from "../avatar/visemeMap.js";
+import {
+  getSharedAudioContext,
+  unlockSharedAudioContext,
+} from "../audio/sharedAudioContext.js";
 
 export const LOOKAHEAD_MS = 50;
 
@@ -72,7 +76,6 @@ export function useAudioPlayer() {
 
   const queueRef = useRef([]);
   const isPlayingRef = useRef(false);
-  const audioCtxRef = useRef(null);
   const activeSourceRef = useRef(null);
   const timeoutIdsRef = useRef([]);
   const playbackEpochRef = useRef(0);
@@ -82,23 +85,13 @@ export function useAudioPlayer() {
     timeoutIdsRef.current = [];
   }, []);
 
-  const getOrCreateAudioContext = useCallback(() => {
-    if (typeof window === "undefined") return null;
-    const AudioCtx = window.AudioContext || window.webkitAudioContext;
-    if (!AudioCtx) return null;
-    if (!audioCtxRef.current || audioCtxRef.current.state === "closed") {
-      audioCtxRef.current = new AudioCtx();
-    }
-    return audioCtxRef.current;
-  }, []);
-
   const warmUpAudio = useCallback(() => {
-    const ctx = getOrCreateAudioContext();
-    if (ctx && ctx.state === "suspended") {
+    const ctx = unlockSharedAudioContext();
+    if (ctx && ctx.state === "suspended" && typeof ctx.resume === "function") {
       return ctx.resume().catch(() => {});
     }
     return Promise.resolve();
-  }, [getOrCreateAudioContext]);
+  }, []);
 
   const clearCaption = useCallback(() => {
     setCurrentCaption("");
@@ -157,7 +150,7 @@ export function useAudioPlayer() {
     isPlayingRef.current = true;
 
     try {
-      const audioCtx = getOrCreateAudioContext();
+      const audioCtx = getSharedAudioContext();
       if (!audioCtx) {
         throw new Error("Web Audio API is unavailable in this environment.");
       }
@@ -240,7 +233,7 @@ export function useAudioPlayer() {
         playNext();
       }
     }
-  }, [clearScheduledTimeouts, getOrCreateAudioContext, stopActiveSource]);
+  }, [clearScheduledTimeouts, stopActiveSource]);
 
   const enqueueSentence = useCallback(
     (item) => {
@@ -259,9 +252,10 @@ export function useAudioPlayer() {
     [playNext]
   );
 
-  // Initialize AudioContext and warm up on first user gesture.
+  // Initialize shared AudioContext and warm up on first user gesture.
+  // Do NOT close the shared singleton on unmount; only stop active playback.
   useEffect(() => {
-    getOrCreateAudioContext();
+    getSharedAudioContext();
 
     const handleWarmUp = () => {
       warmUpAudio();
@@ -274,12 +268,8 @@ export function useAudioPlayer() {
       window.removeEventListener("click", handleWarmUp);
       window.removeEventListener("keydown", handleWarmUp);
       stopImmediately();
-      if (audioCtxRef.current && audioCtxRef.current.state !== "closed") {
-        audioCtxRef.current.close().catch(() => {});
-      }
-      audioCtxRef.current = null;
     };
-  }, [getOrCreateAudioContext, stopImmediately, warmUpAudio]);
+  }, [stopImmediately, warmUpAudio]);
 
   return {
     enqueueSentence,

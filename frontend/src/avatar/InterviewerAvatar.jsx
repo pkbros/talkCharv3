@@ -1,3 +1,4 @@
+import { useRef } from "react";
 import "./avatar.css";
 import { useMicroMotion } from "./useMicroMotion";
 import {
@@ -30,17 +31,18 @@ export default function InterviewerAvatar({
       ? viseme
       : resolveViseme(viseme);
 
-  const {
-    torsoStyle,
-    headStyle,
-    gazeOffset,
-    isBlinking,
-    stableViseme,
-  } = useMicroMotion({
+  const torsoRef = useRef(null);
+  const headRef = useRef(null);
+  const pupilsRef = useRef(null);
+
+  const { isBlinking, stableViseme } = useMicroMotion({
     avatarState,
     emotion: safeEmotion,
     pose: safePose,
     viseme: normalizedViseme,
+    torsoRef,
+    headRef,
+    pupilsRef,
   });
 
   const activeMouth = VISEME_TO_MOUTH[stableViseme] || "B_M_P";
@@ -72,7 +74,7 @@ export default function InterviewerAvatar({
         aria-label={`Interviewer avatar (${safeEmotion}, ${safePose})`}
       >
         {/* Lower garment & torso breathing group */}
-        <g id="ia-torso-wrapper" className="ia-torso-layer" style={torsoStyle}>
+        <g id="ia-torso-wrapper" ref={torsoRef} className="ia-torso-layer">
           <g id="ia-lower-garment">
             <path
               className="cls-32"
@@ -80,7 +82,7 @@ export default function InterviewerAvatar({
             />
           </g>
 
-          {/* Back sleeves behind torso shoulders for all 6 poses */}
+          {/* Back sleeves behind torso shoulders for all 9 poses */}
           <g id="ia-arms-back" className="ia-arms-layer">
             <g id="ia-pose-idle-back" className={isPose("idle")}>
               <path
@@ -145,11 +147,11 @@ export default function InterviewerAvatar({
             <g id="ia-pose-explaining-back" className={isPose("explaining")}>
               <path
                 className="cls-41"
-                d="M660.59,535.48c1.02-5.62.51-157.4-57.19-197.62-9.46-6.6-16.61,25.09-20.7,63.89s24.51,211.4,56.17,183.83,21.72-50.11,21.72-50.11Z"
+                d="M362,348c-38,34-58,128-54,198,2,28,34,34,50,12,16-24,28-116,38-186Z"
               />
               <path
                 className="cls-41"
-                d="M315.14,577.86c-7.16-82.33,19.47-137.26,41.33-216.19,3.08-11.12,30.7-20.18,49.37,14.09,18.67,34.27-18.46,37.49-19.23,63.53-.38,13.07-6.6,96.65-27.37,131.83-10.14,17.17-42.57,24.36-44.11,6.74Z"
+                d="M612,346c40,30,66,106,62,174-2,28-36,34-52,12-16-24-28-102-38-162Z"
               />
             </g>
 
@@ -169,6 +171,39 @@ export default function InterviewerAvatar({
               <path
                 className="cls-41"
                 d="M292.15,565.16c32.01-76.2,22.45-147.26,66.25-204.18,7.03-9.14,27.28-30.15,45.95,4.12,18.67,34.27,41.97,74.35,35.68,85.81s-26.9,125.07-47.67,160.24c-10.14,17.17-46.02,46.04-82.34,24.98-35.23-20.43-23.53-57.51-17.87-70.98Z"
+              />
+            </g>
+
+            <g id="ia-pose-arms_crossed-back" className={isPose("arms_crossed")}>
+              <path
+                className="cls-41"
+                d="M364,344c-40,34-72,120-70,192,2,26,38,32,58,8,16-32,32-120,44-176Z"
+              />
+              <path
+                className="cls-41"
+                d="M610,344c40,34,72,120,70,192-2,26-38,32-58,8-16-32-32-120-44-176Z"
+              />
+            </g>
+
+            <g id="ia-pose-chin_rest-back" className={isPose("chin_rest")}>
+              <path
+                className="cls-41"
+                d="M362,348c-40,32-66,116-62,188,2,26,36,30,54,6,16-32,30-118,42-174Z"
+              />
+              <path
+                className="cls-41"
+                d="M610,348c38,32,58,108,48,178-4,26-36,30-52,6-12-32-22-112-28-164Z"
+              />
+            </g>
+
+            <g id="ia-pose-nod_lean-back" className={isPose("nod_lean")}>
+              <path
+                className="cls-41"
+                d="M364,346c-38,34-58,110-50,178,4,24,34,28,50,6,14-32,24-108,34-162Z"
+              />
+              <path
+                className="cls-41"
+                d="M610,346c38,34,58,110,50,178-4,24-34,28-50,6-14-32-24-108-34-162Z"
               />
             </g>
           </g>
@@ -323,45 +358,32 @@ export default function InterviewerAvatar({
             </g>
 
             <g id="ia-pose-explaining-front" className={isPose("explaining")}>
-              <path
-                className="cls-7"
-                d="M263.57,398.88s-5.12-18.06-9.21-25.72-17.36-19.91-25.53-21.96-29.11-13.79-35.74-14.81-12.77,2.55-5.11,8.17,20.43,10.72,20.43,10.72c0,0,12.26,3.57-1.53,4.6-13.79,1.02-33.19.51-40.34-2.55s-24-10.72-24-10.72c0,0-8.68,2.04-5.62,6.64s-8.17-4.6-10.21,0-3.06,9.7,3.06,11.74,4.09,6.64,4.09,6.64c0,0-2.04,7.66,4.6,9.7s13.28,12.77,24,14.3,43.91,4.6,51.06,3.06,23.25,16.02,25.8,16.53,16.07-10.91,16.07-10.91"
-              />
-              <path
-                className="cls-7"
-                d="M706.29,403.22s7.29-22.4,11.38-30.06,17.36-19.91,25.53-21.96,29.11-13.79,35.74-14.81,12.77,2.55,5.11,8.17c-7.66,5.62-20.43,10.72-20.43,10.72,0,0-12.26,3.57,1.53,4.6s33.19.51,40.34-2.55,24-10.72,24-10.72c0,0,8.68,2.04,5.62,6.64-3.06,4.6,8.17-4.6,10.21,0,2.04,4.6,3.06,9.7-3.06,11.74s-4.09,6.64-4.09,6.64c0,0,2.04,7.66-4.6,9.7s-13.28,12.77-24,14.3-43.91,4.6-51.06,3.06-25.42,18.57-27.97,19.09-13.9-13.47-13.9-13.47"
-              />
-              <path
-                className="cls-18"
-                d="M835.11,354.26s-10.21,7.19-14.81,10.04c-4.94,3.06-14.47,8.17-23.66,9.87"
-              />
-              <path
-                className="cls-18"
-                d="M839.55,366.2s-11.66,6.28-16.53,8.66c-10.06,4.91-24.85,11.06-35.23,11.57"
-              />
-              <path
-                className="cls-18"
-                d="M775.54,371.8s-2.55-3.57-7.66-4.26-15.3-1.31-20.09,2.21"
-              />
+              {/* Left arm relaxed near side/waist */}
               <path
                 className="cls-31"
-                d="M640.67,510.97s-37.28,61.28-15.83,74.04c17.72,10.55,44.43-1.02,55.66-12.26,5.69-5.69,54.9-92.05,59.23-145.53,2.56-31.61-22.13-26.79-26.31-30.06-18.6-14.55-57.94,67.85-72.75,113.81Z"
+                d="M312,538c-6,36,4,74,20,106,10,14,32,6,32-12-2-30-8-64-12-94-10-16-34-16-40,0Z"
               />
+              <path
+                className="cls-7"
+                d="M334,638c-2,16,4,38,16,44,12,2,18-14,14-32-4-14-18-18-30-12Z"
+              />
+              <path
+                className="cls-18"
+                d="M342,654c4,6,8,14,10,20M350,650c4,6,8,14,8,20"
+              />
+              {/* Right forearm angled outward/upward at rib-chest height */}
               <path
                 className="cls-31"
-                d="M225,417.07c-14.06,13.32,65.02,126.93,71.51,134.49,22.21,25.91,16.6,50.04,44.17,40.85s23.83-32.37,21.43-51.26c-5.36-42.13-55.91-129.45-81.19-140.94-25.28-11.49-42.05,3.72-55.91,16.85Z"
+                d="M632,510c-10,16,6,34,26,28,34-12,70-52,86-84,6-16-14-30-28-20-24,20-54,50-84,76Z"
+              />
+              {/* Open presenting right hand at rib-chest height */}
+              <path
+                className="cls-7"
+                d="M732,442c6-12,12-30,20-40,6-6,14-2,10,8-4,8-6,12,2,10,12-4,24-8,30-6,6,2,4,10-6,14,8,0,12,6,2,10-4,2-10,4-4,6,6,2,2,10-10,10-12,2-26,2-38-2-8-2-10-6-6-10Z"
               />
               <path
                 className="cls-18"
-                d="M136.91,354.26s10.21,7.19,14.81,10.04c4.94,3.06,14.47,8.17,23.66,9.87"
-              />
-              <path
-                className="cls-18"
-                d="M132.47,366.2s11.66,6.28,16.53,8.66c10.06,4.91,24.85,11.06,35.23,11.57"
-              />
-              <path
-                className="cls-18"
-                d="M196.49,371.8s2.55-3.57,7.66-4.26,15.3-1.31,20.09,2.21"
+                d="M750,434c10-2,22-4,32-4M752,442c10,0,20,0,28-2M742,438c4-6,10-10,16-12"
               />
             </g>
 
@@ -387,11 +409,110 @@ export default function InterviewerAvatar({
                 d="M181.68,386.75s2.55-3.57,7.66-4.26,15.3-1.31,20.09,2.21"
               />
             </g>
+
+            <g id="ia-pose-arms_crossed-front" className={isPose("arms_crossed")}>
+              {/* Right forearm tucked across midsection (under left forearm) */}
+              <path
+                className="cls-31"
+                d="M674,536c4,30-20,56-66,60-68,6-172-2-234-18-18-6-16-36,6-38,68,6,164,8,244-16,24-8,46-4,50,12Z"
+              />
+              {/* Right hand tucked near left elbow crease (peeking cleanly above left forearm) */}
+              <path
+                className="cls-7"
+                d="M366,530c-16-8-36-2-40,12-4,12,10,24,30,22,12-2,20-18,10-34Z"
+              />
+              <path
+                className="cls-18"
+                d="M338,538c8,0,16,2,20,6M336,548c8,0,16,2,20,6"
+              />
+              {/* Left forearm folded across midsection (over right forearm) */}
+              <path
+                className="cls-31"
+                d="M298,546c-4,30,20,58,70,64,70,8,176-2,238-22,18-8,16-38-8-40-68,6-166,8-248-16-26-8-48-2-52,14Z"
+              />
+              <path
+                className="cls-5"
+                d="M350,536c76,20,168,20,244,14M344,606c86,10,192,2,262-18"
+              />
+              {/* Left hand resting cleanly on right sleeve */}
+              <path
+                className="cls-7"
+                d="M596,544c18-10,42-8,48,6,6,14-8,28-30,28-14,0-26-18-18-34Z"
+              />
+              <path
+                className="cls-18"
+                d="M610,552c8-2,16-2,24,2M608,562c8,0,18,0,24,4"
+              />
+            </g>
+
+            <g id="ia-pose-chin_rest-front" className={isPose("chin_rest")}>
+              {/* Left forearm resting horizontally across lower chest supporting right elbow */}
+              <path
+                className="cls-31"
+                d="M302,538c-4,30,22,54,72,58,68,6,174-6,232-28,18-8,16-38-8-40-64,8-166,14-248-6-26-6-44,0-48,16Z"
+              />
+              <path
+                className="cls-5"
+                d="M354,524c78,16,176,12,240,4"
+              />
+              {/* Left hand supporting right elbow */}
+              <path
+                className="cls-7"
+                d="M596,532c16-10,36-6,40,8,4,14-10,28-30,26-12-2-20-20-10-34Z"
+              />
+              <path
+                className="cls-18"
+                d="M608,540c8-2,14,0,20,4M606,550c8,0,16,2,20,4"
+              />
+              {/* Right forearm angled up toward jawline */}
+              <path
+                className="cls-31"
+                d="M644,538c14-20,10-52-8-90-20-42-52-82-70-106-12-14-36-4-30,14,16,32,42,78,60,122,10,28,20,60,48,60Z"
+              />
+              <path
+                className="cls-5"
+                d="M542,364c16,30,40,74,56,116"
+              />
+            </g>
+
+            <g id="ia-pose-nod_lean-front" className={isPose("nod_lean")}>
+              {/* Left forearm drawn inward */}
+              <path
+                className="cls-31"
+                d="M316,524c-2,28,22,48,62,42,32-6,64-24,84-42,10-10-2-32-18-28-26,8-62,16-94,12-20-2-32,4-34,16Z"
+              />
+              <path
+                className="cls-5"
+                d="M352,510c32,4,66-4,92-12"
+              />
+              {/* Right forearm drawn inward */}
+              <path
+                className="cls-31"
+                d="M658,524c2,28-22,48-62,42-32-6-64-24-84-42-10-10,2-32,18-28,26,8,62,16,94,12,20-2,32,4,34,16Z"
+              />
+              <path
+                className="cls-5"
+                d="M622,510c-32,4-66-4-92-12"
+              />
+              {/* Lightly steepled / clasped hands at lower-chest height */}
+              <path
+                className="cls-7"
+                d="M454,514c8-16,22-30,36-34,10-2,16,8,12,20-4,14-14,26-28,28-14,2-26-4-20-14Z"
+              />
+              <path
+                className="cls-7"
+                d="M534,514c-8-16-22-30-36-34-10-2-16,8-12,20,4,14,14,26,28,28,14,2,26-4,20-14Z"
+              />
+              <path
+                className="cls-18"
+                d="M476,496c10,4,16,12,18,22M512,496c-10,4-16,12-18,22"
+              />
+            </g>
           </g>
         </g>
 
         {/* Independent Head Group (nod/tilt pivot at neck base) */}
-        <g id="ia-head" className="ia-head-layer" style={headStyle}>
+        <g id="ia-head-wrapper" ref={headRef} className="ia-head-layer">
           <g id="ia-hair-back">
             <path
               className="cls-24"
@@ -482,21 +603,6 @@ export default function InterviewerAvatar({
                 className="cls-20"
                 d="M434.08,185.34c1,.71,2.28,1.15,3.4,1.61s2.31.92,3.48,1.34c.25.09.51.19.76.28.93.33,2.09-.37,2.31-1.31.24-1.05-.32-1.95-1.31-2.31-.67-.24-1.35-.49-2.01-.74-.63-.24-1.26-.48-1.89-.74-.15-.06-.3-.12-.46-.19-.08-.03-.15-.06-.23-.09-.18-.07.3.14.26.11-.04-.03-.1-.04-.15-.06-.29-.12-.58-.25-.87-.38-.48-.22-.98-.45-1.42-.76-.8-.57-2.12-.17-2.57.67-.51.97-.18,1.96.67,2.57h0Z"
               />
-              <g
-                className="ia-pupils-layer"
-                style={{
-                  transform: `translate3d(${gazeOffset.x}px, ${gazeOffset.y}px, 0)`,
-                }}
-              >
-                <ellipse
-                  className="cls-10"
-                  cx="450.99"
-                  cy="192.14"
-                  rx="5.98"
-                  ry="5.96"
-                />
-                <circle className="ia-catchlight" cx="452.8" cy="190.2" r="1.65" />
-              </g>
             </g>
 
             <g className="ia-eye-right">
@@ -508,21 +614,29 @@ export default function InterviewerAvatar({
                 className="cls-20"
                 d="M544.78,181.44s-.06.05-.09.07c-.18.15.45-.34.23-.17-.09.06-.18.13-.27.19-.23.15-.46.29-.7.43-.55.33-1.12.63-1.69.93-1.08.57-2.17,1.1-3.27,1.63-.24.11-.48.23-.72.34-.4.19-.75.71-.86,1.12-.12.45-.07,1.05.19,1.44.59.92,1.61,1.12,2.57.67,1.88-.88,3.76-1.78,5.56-2.83.6-.35,1.18-.72,1.7-1.17.74-.64.71-2,0-2.65-.79-.73-1.86-.69-2.65,0h0Z"
               />
-              <g
-                className="ia-pupils-layer"
-                style={{
-                  transform: `translate3d(${gazeOffset.x}px, ${gazeOffset.y}px, 0)`,
-                }}
-              >
-                <ellipse
-                  className="cls-10"
-                  cx="531.31"
-                  cy="192.12"
-                  rx="5.98"
-                  ry="5.96"
-                />
-                <circle className="ia-catchlight" cx="533.1" cy="190.2" r="1.65" />
-              </g>
+            </g>
+
+            <g
+              id="ia-pupils-wrapper"
+              ref={pupilsRef}
+              className="ia-pupils-layer"
+            >
+              <ellipse
+                className="cls-10"
+                cx="450.99"
+                cy="192.14"
+                rx="5.98"
+                ry="5.96"
+              />
+              <circle className="ia-catchlight" cx="452.8" cy="190.2" r="1.65" />
+              <ellipse
+                className="cls-10"
+                cx="531.31"
+                cy="192.12"
+                rx="5.98"
+                ry="5.96"
+              />
+              <circle className="ia-catchlight" cx="533.1" cy="190.2" r="1.65" />
             </g>
 
             {/* Blink eyelid overlay cleanly closing over both eyes */}
@@ -1064,7 +1178,7 @@ export default function InterviewerAvatar({
         </g>
 
         {/* Shirt Collar Overlap (anchored to torso so head tilts tuck cleanly) */}
-        <g id="ia-collar-front" className="ia-torso-layer" style={torsoStyle}>
+        <g id="ia-collar-front" className="ia-torso-layer">
           <path
             className="cls-21"
             d="M454,322c14,12,26,16,38,16s24-4,38-16l6,52-44,12-44-12Z"
@@ -1083,11 +1197,25 @@ export default function InterviewerAvatar({
         <g
           id="ia-thinking-chin-hand"
           className={`ia-torso-layer ${isPose("thinking")}`}
-          style={torsoStyle}
         >
           <path
             className="cls-7"
             d="M451.17,361.55c4.3-8.18,9.16-18.44,10.82-28.53,1.59-15.12,3.78-35.56,1.47-49.47-.59-4.5-3.4-11.97.35-14.93,3.47-1.99,9.49.35,12.15,3.31,1.96,2.06,2.54,4.59,2.81,7.12.39,3.56.37,7.15,3.44,9.62,2.53,2.02,6.07,3.13,9.22,3.35,4.01.21,7.19-.4,10.97-3.39,1.46-1.16,12.98-7.45,17.53-10.13,9.33-5.26,23.15-18.04,31.49-13.11,6.75,3.99-2.07,10.71-7.66,14.13-9.66,5.92-18.71,14.69-27.53,18.52-.59.18-.7.07-.09-.32.39-.25,1.09-.61,2.01-.97,2.16-.85,4.84-1.34,7.15-.68,3.57.95,5.83,4.27,5.85,6.74.07,1.97-1.4,3.78-2.72,5.05-1.51,1.42-1.36,1.08.32.4,8.26-3.64,13.23,4.57,8.52,11.4-1.37,1.86-3.55,2.84-4.22,3.02-.68.06.88-.74,1.37-.88,1.57-.58,3.53-.78,5.2-.32,5.13,1.53,8.48,8.04,4.31,12.1-1.51,1.65-3.46,2.87-5.3,4.1-6.45,4.28-12.94,9.77-21.87,13.22-5.93,2.15-11.97,5.16-15.93,10.11-4.54,5-5.7,10.36-9.33,16.36-3.06,4.57-8.17,8.41-12.93,10.69-.91.34-1.55-.17-2.28-.71-2.62-2.04-10.1-7.98-16.54-13.06-3.78-3.04-6.32-4.93-9.23-7.33-1.72-1.31-.52-3.39.56-5.3l.06-.11Z"
+          />
+        </g>
+
+        {/* Chin-rest hand overlay (strictly below jawline y >= 294, never occludes mouth) */}
+        <g
+          id="ia-chin_rest-hand"
+          className={`ia-torso-layer ${isPose("chin_rest")}`}
+        >
+          <path
+            className="cls-7"
+            d="M538,348c-6-14-16-30-24-42-6-8,2-14,10-10,6,4,8,8,12,2,4-6,12-4,12,4,2-4,10-2,8,6,2,10,4,26-2,40-4,8-12,6-16,0Z"
+          />
+          <path
+            className="cls-18"
+            d="M536,304c2,10,4,20,4,30M548,306c0,10,0,20-2,28"
           />
         </g>
       </svg>

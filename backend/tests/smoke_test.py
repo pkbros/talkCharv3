@@ -27,7 +27,7 @@ BACKEND_DIR = Path(__file__).resolve().parents[1]
 if str(BACKEND_DIR) not in sys.path:
     sys.path.insert(0, str(BACKEND_DIR))
 
-from schemas import EMOTIONS, POSES, STAGES, ScorecardResponse  # noqa: E402
+from schemas import EMOTIONS, POSES, STAGES, ScorecardResponse, SentenceChunk  # noqa: E402
 
 TEST_HOST = "127.0.0.1"
 TEST_PORT = int(os.getenv("SMOKE_TEST_PORT", "8011"))
@@ -117,6 +117,29 @@ def wait_for_health(client: httpx.Client, timeout_s: float = 20.0) -> None:
             last_err = exc
         time.sleep(0.25)
     raise RuntimeError(f"Server did not become healthy within {timeout_s}s: {last_err}")
+
+
+def assert_all_poses_valid() -> None:
+    """Verify all 9 expected poses exist in POSES and validate against SentenceChunk."""
+    expected_poses = {
+        "idle",
+        "listening",
+        "note_taking",
+        "thinking",
+        "explaining",
+        "probing",
+        "arms_crossed",
+        "chin_rest",
+        "nod_lean",
+    }
+    assert set(POSES) == expected_poses, f"Unexpected POSES set: {POSES}"
+    assert len(POSES) == 9, f"Expected 9 poses, got {len(POSES)}"
+    for pose in POSES:
+        chunk = SentenceChunk.model_validate(
+            {"text": "Let us dig into that metric.", "emotion": "neutral", "pose": pose}
+        )
+        assert chunk.pose == pose
+    print(f"[SCHEMA] All {len(POSES)} poses validated against SentenceChunk")
 
 
 def assert_sentence_frame(frame: dict[str, Any]) -> None:
@@ -247,6 +270,79 @@ async def run_ws_interview(session_id: str) -> list[str]:
             f"Expected stage advancement to 'deep_dive' in {stages_observed}"
         )
 
+        # 2b. Two-stage silence_nudge (level 1 check-in -> level 2 move on)
+        await ws.send(json.dumps({"type": "silence_nudge", "level": 1}))
+        _, nudge1_sentences, nudge1_stage = await collect_full_turn(ws)
+        assert len(nudge1_sentences) >= 1, "Expected silence_nudge level 1 sentence"
+        print(
+            f"[WS] Silence nudge level 1 OK: {len(nudge1_sentences)} sentence(s), "
+            f"stage={nudge1_stage}, text='{nudge1_sentences[0]['text']}'"
+        )
+
+        await ws.send(json.dumps({"type": "silence_nudge", "level": 2}))
+        _, nudge2_sentences, nudge2_stage = await collect_full_turn(ws)
+        assert len(nudge2_sentences) >= 1, "Expected silence_nudge level 2 sentence"
+        stages_observed.append(nudge2_stage)
+        print(
+            f"[WS] Silence nudge level 2 OK: {len(nudge2_sentences)} sentence(s), "
+            f"stage={nudge2_stage}, text='{nudge2_sentences[0]['text']}'"
+        )
+
+        # 2c. Tentative user_answer: incomplete fragment -> turn_hold (or clean handling), complete -> turn_committed
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "user_answer",
+                    "text": "so basically I logged",
+                    "tentative": True,
+                }
+            )
+        )
+        hold_or_done_msg = None
+        while True:
+            raw = await asyncio.wait_for(ws.recv(), timeout=30.0)
+            msg = json.loads(raw)
+            mtype = msg.get("type")
+            assert mtype != "error", f"Unexpected error on tentative fragment: {msg}"
+            if mtype == "turn_hold":
+                assert msg.get("pose") in POSES
+                assert msg.get("emotion") in EMOTIONS
+                hold_or_done_msg = "turn_hold"
+                break
+            if mtype == "turn_done":
+                trailing = json.loads(await asyncio.wait_for(ws.recv(), timeout=5.0))
+                assert trailing.get("type") == "state" and trailing.get("state") == "listening"
+                hold_or_done_msg = "turn_done"
+                break
+        print(f"[WS] Tentative incomplete fragment OK ({hold_or_done_msg})")
+
+        await ws.send(
+            json.dumps(
+                {
+                    "type": "user_answer",
+                    "text": "Yes, we used Redis sentinel with fencing tokens.",
+                    "tentative": True,
+                }
+            )
+        )
+        saw_committed = False
+        while True:
+            raw = await asyncio.wait_for(ws.recv(), timeout=30.0)
+            msg = json.loads(raw)
+            mtype = msg.get("type")
+            assert mtype != "error", f"Unexpected error on tentative complete answer: {msg}"
+            if mtype == "turn_committed":
+                assert msg.get("text") == "Yes, we used Redis sentinel with fencing tokens."
+                saw_committed = True
+            elif mtype == "sentence":
+                assert_sentence_frame(msg)
+            elif mtype == "turn_done":
+                trailing = json.loads(await asyncio.wait_for(ws.recv(), timeout=5.0))
+                assert trailing.get("type") == "state" and trailing.get("state") == "listening"
+                break
+        assert saw_committed, "Expected turn_committed for complete tentative answer"
+        print("[WS] Tentative complete answer OK (turn_committed + sentence + turn_done)")
+
         # 3. Mid-turn barge-in interrupt on an additional user_answer
         barge_in_answer = (
             "If we had to scale the ledger tenfold, I would separate read projections "
@@ -342,6 +438,7 @@ def inspect_debug_log(session_id: str) -> list[dict[str, Any]]:
 
     metrics: list[dict[str, Any]] = []
     interrupt_events: list[dict[str, Any]] = []
+    error_events: list[dict[str, Any]] = []
 
     for line in log_path.read_text(encoding="utf-8").splitlines():
         if not line.strip():
@@ -353,20 +450,31 @@ def inspect_debug_log(session_id: str) -> list[dict[str, Any]]:
                 metrics.append(data)
             elif data.get("event") == "interrupt":
                 interrupt_events.append(data)
+        elif record.get("dir") == "error":
+            error_events.append(record.get("data", {}))
 
+    assert not error_events, f"Unexpected error events in debug log: {error_events}"
     assert len(metrics) >= 5, f"Expected >=5 turn_metrics records, found {len(metrics)}"
     assert len(interrupt_events) >= 1, "Expected interrupt metric event in debug log"
+    assert any(ev.get("was_active") is True for ev in interrupt_events), (
+        f"Expected active interrupt event, got {interrupt_events}"
+    )
 
     print("\n=== Measured Turn TTFA Latencies ===")
     for idx, m in enumerate(metrics, start=1):
         llm_ms = m.get("llm_first_sentence_ms")
         tts_ms = m.get("tts_first_audio_ms")
         ttfa_ms = m.get("total_ttfa_ms")
+        sentences_count = m.get("sentences_count")
         print(
-            f"  Turn {idx} (greeting={m.get('is_greeting')}, stage={m.get('stage')}): "
+            f"  Turn {idx} (greeting={m.get('is_greeting')}, stage={m.get('stage')}, "
+            f"sentences={sentences_count}): "
             f"llm_first_sentence_ms={llm_ms}ms | "
             f"tts_first_audio_ms={tts_ms}ms | "
             f"total_ttfa_ms={ttfa_ms}ms"
+        )
+        assert isinstance(sentences_count, int) and sentences_count >= 1, (
+            f"Invalid sentences_count: {sentences_count}"
         )
         assert isinstance(ttfa_ms, (int, float)) and ttfa_ms > 0, f"Invalid TTFA: {ttfa_ms}"
         assert ttfa_ms < 10000, f"Unreasonably high TTFA ({ttfa_ms}ms)"
@@ -401,6 +509,7 @@ def main() -> None:
             wait_for_health(client)
             print(f"[SERVER] Uvicorn healthy at {BASE_URL}")
 
+            assert_all_poses_valid()
             pdf_bytes = build_resume_pdf_bytes()
             run_http_edge_cases(client, pdf_bytes)
 
@@ -421,9 +530,12 @@ def main() -> None:
             assert start_data["opening_stage"] == "intro", (
                 f"Expected opening_stage='intro', got {start_data['opening_stage']}"
             )
+            assert isinstance(start_data.get("tech_stack"), list), (
+                f"Expected tech_stack list, got {type(start_data.get('tech_stack'))}"
+            )
             print(
                 f"[START] Session {session_id} created for {start_data['candidate_name']} "
-                f"(opening_stage={start_data['opening_stage']})"
+                f"(opening_stage={start_data['opening_stage']}, tech_stack={start_data['tech_stack']})"
             )
 
             # Live WebSocket interview + barge-in

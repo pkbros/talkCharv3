@@ -99,12 +99,8 @@ def _repair_json_line(raw: str) -> str | None:
 
 
 def _validate_sentence_payload(data: Any) -> dict[str, str] | None:
-    """Validate and normalize a parsed JSONL line into {text, emotion, pose}."""
+    """Validate and normalize a parsed JSONL line into {text, emotion, pose} (or hold action)."""
     if not isinstance(data, dict):
-        return None
-
-    text = data.get("text")
-    if not isinstance(text, str) or not text.strip():
         return None
 
     raw_emotion = data.get("emotion")
@@ -112,6 +108,18 @@ def _validate_sentence_payload(data: Any) -> dict[str, str] | None:
 
     raw_pose = data.get("pose")
     pose = raw_pose if raw_pose in POSES else "idle"
+
+    if data.get("action") == "hold":
+        return {
+            "action": "hold",
+            "text": "",
+            "emotion": emotion,
+            "pose": pose,
+        }
+
+    text = data.get("text")
+    if not isinstance(text, str) or not text.strip():
+        return None
 
     return {
         "text": text.strip(),
@@ -156,6 +164,7 @@ def _build_turn_contents(
     session: InterviewSession,
     user_message: str | None,
     is_greeting: bool,
+    silence_nudge_level: int | None = None,
 ) -> list[types.Content]:
     """Build valid alternating Gemini Content history for the current turn."""
     contents: list[types.Content] = []
@@ -180,6 +189,16 @@ def _build_turn_contents(
         _append_turn(contents, "user", greeting_trigger)
         return contents
 
+    if silence_nudge_level == 1:
+        nudge_trigger = (
+            f"[System note: {session.candidate_name} has been silent for ~22 seconds. "
+            f"Emit exactly 1 brief, natural check-in sentence calibrated to "
+            f"'{session.difficulty}' difficulty encouraging them to think out loud or "
+            f"ask for clarification. Do not ask a brand-new topic question.]"
+        )
+        _append_turn(contents, "user", nudge_trigger)
+        return contents
+
     cleaned_message = (user_message or "").strip()
     if not cleaned_message:
         raise ValueError("user_message must be non-empty when is_greeting is False.")
@@ -192,6 +211,16 @@ def _build_turn_contents(
     )
     if not already_recorded:
         _append_turn(contents, "user", cleaned_message)
+
+    if silence_nudge_level == 2:
+        _append_turn(
+            contents,
+            "user",
+            (
+                "[System note: Candidate still has not responded after ~44 seconds. "
+                "Concisely acknowledge moving on and ask the next interview question.]"
+            ),
+        )
 
     return contents
 
@@ -240,16 +269,35 @@ async def parse_resume_pdf(
     raise RuntimeError("Vertex AI returned an empty response while parsing resume PDF.")
 
 
+_TENTATIVE_SUFFIX = (
+    "\n\nThe candidate paused briefly. Judge from the conversation history whether "
+    "their latest message is cut off mid-sentence or mid-thought. If it is clearly "
+    "incomplete, output ONLY this single JSONL line and nothing else: "
+    '{"action":"hold","text":"","emotion":"neutral","pose":"nod_lean"}. '
+    "If it is a complete answer (even a brief one like 'Yes, Redis' or 'I don't know'), "
+    "respond normally with spoken JSONL lines and NO action key."
+)
+
+
 async def stream_interview_turn(
     session: InterviewSession,
     user_message: str | None = None,
     is_greeting: bool = False,
+    silence_nudge_level: int | None = None,
+    tentative: bool = False,
 ) -> AsyncIterator[dict[str, str]]:
     """Stream validated {text, emotion, pose} sentence dicts for one interview turn."""
     settings = get_settings()
     client = _get_client()
     system_prompt = build_interview_system_prompt(session)
-    contents = _build_turn_contents(session, user_message, is_greeting)
+    if tentative:
+        system_prompt += _TENTATIVE_SUFFIX
+    contents = _build_turn_contents(
+        session,
+        user_message,
+        is_greeting,
+        silence_nudge_level=silence_nudge_level,
+    )
 
     stream = await client.aio.models.generate_content_stream(
         model=settings.VERTEX_INTERVIEW_MODEL,

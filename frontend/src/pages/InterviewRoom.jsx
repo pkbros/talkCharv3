@@ -71,19 +71,42 @@ export default function InterviewRoom({
   onEvaluationComplete,
 }) {
   const [isDrawerOpen, setIsDrawerOpen] = useState(true);
-  const [autoSubmitEnabled, setAutoSubmitEnabled] = useState(true);
+  const [headphonesMode, setHeadphonesMode] = useState(() => {
+    try {
+      return window.localStorage.getItem("talkchar_headphones_mode") === "true";
+    } catch {
+      return false;
+    }
+  });
   const [textDraft, setTextDraft] = useState("");
   const [isEvaluating, setIsEvaluating] = useState(false);
   const [evalError, setEvalError] = useState(null);
   const [sendError, setSendError] = useState(null);
   const [dismissedMicError, setDismissedMicError] = useState(null);
+  const [hasReceivedGreeting, setHasReceivedGreeting] = useState(false);
+  const [holdHint, setHoldHint] = useState(null);
 
   const hasStartedGreetingRef = useRef(false);
   const isInterviewerTurnActiveRef = useRef(false);
+  const silenceNudgeCountRef = useRef(0);
+  const holdTimerRef = useRef(null);
+  const confirmCommittedSubmissionRef = useRef(null);
   const currentStageRef = useRef(
     normalizeStage(sessionData?.opening_stage || "intro")
   );
   const transcriptEndRef = useRef(null);
+  const textInputRef = useRef(null);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(
+        "talkchar_headphones_mode",
+        String(headphonesMode)
+      );
+    } catch {
+      // Ignore storage errors (e.g., private browsing).
+    }
+  }, [headphonesMode]);
 
   const {
     enqueueSentence,
@@ -99,6 +122,8 @@ export default function InterviewRoom({
 
   const handleSocketSentence = useCallback(
     (payload) => {
+      setHasReceivedGreeting(true);
+      setHoldHint(null);
       enqueueSentence(payload);
       const rawText =
         typeof payload === "string"
@@ -149,8 +174,52 @@ export default function InterviewRoom({
   );
 
   const handleSocketTurnDone = useCallback(() => {
+    setHasReceivedGreeting(true);
     isInterviewerTurnActiveRef.current = false;
   }, []);
+
+  const handleSocketTurnHold = useCallback((data) => {
+    if (holdTimerRef.current !== null) {
+      clearTimeout(holdTimerRef.current);
+    }
+    setHoldHint({
+      pose: data?.pose || "nod_lean",
+      emotion: data?.emotion || "neutral",
+    });
+    holdTimerRef.current = setTimeout(() => {
+      holdTimerRef.current = null;
+      setHoldHint(null);
+    }, 3000);
+  }, []);
+
+  const handleSocketTurnCommitted = useCallback(
+    (data) => {
+      if (holdTimerRef.current !== null) {
+        clearTimeout(holdTimerRef.current);
+        holdTimerRef.current = null;
+      }
+      setHoldHint(null);
+      const committedText = String(data?.text || "").trim();
+      if (committedText) {
+        silenceNudgeCountRef.current = 0;
+        isInterviewerTurnActiveRef.current = false;
+        setSendError(null);
+        setTranscriptLog((prev) => [
+          ...prev,
+          {
+            id: `cand-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            speaker: "candidate",
+            text: committedText,
+            stage: currentStageRef.current,
+            turnId: null,
+            timestamp: new Date().toISOString(),
+          },
+        ]);
+      }
+      confirmCommittedSubmissionRef.current?.();
+    },
+    [setTranscriptLog]
+  );
 
   const handleSocketStateChange = useCallback((nextState) => {
     if (nextState?.stage) {
@@ -172,11 +241,14 @@ export default function InterviewRoom({
     startGreeting,
     sendAnswer,
     sendInterrupt,
+    sendSilenceNudge,
     disconnect,
   } = useInterviewSocket({
     sessionId: sessionData.session_id,
     onSentence: handleSocketSentence,
     onTurnDone: handleSocketTurnDone,
+    onTurnHold: handleSocketTurnHold,
+    onTurnCommitted: handleSocketTurnCommitted,
     onStateChange: handleSocketStateChange,
     onError: handleSocketError,
   });
@@ -194,9 +266,11 @@ export default function InterviewRoom({
 
       warmUpAudio();
       stopImmediately();
+      setHoldHint(null);
       isInterviewerTurnActiveRef.current = false;
+      silenceNudgeCountRef.current = 0;
 
-      const sent = sendAnswer(cleaned);
+      const sent = sendAnswer(cleaned, { tentative: false });
       if (!sent) {
         setSendError("Cannot send answer: interview WebSocket is not connected.");
         return;
@@ -218,32 +292,86 @@ export default function InterviewRoom({
     [isEvaluating, warmUpAudio, stopImmediately, sendAnswer, setTranscriptLog]
   );
 
+  const handleTentativeSubmit = useCallback(
+    (rawText) => {
+      const cleaned = String(rawText || "").trim();
+      if (!cleaned || isEvaluating) return;
+      warmUpAudio();
+      sendAnswer(cleaned, { tentative: true });
+    },
+    [isEvaluating, warmUpAudio, sendAnswer]
+  );
+
+  const handleCancelTentative = useCallback(() => {
+    setHoldHint(null);
+    sendInterrupt();
+  }, [sendInterrupt]);
+
   const handleInterrupt = useCallback(() => {
     warmUpAudio();
     stopImmediately();
+    setHoldHint(null);
     sendInterrupt();
     isInterviewerTurnActiveRef.current = false;
   }, [warmUpAudio, stopImmediately, sendInterrupt]);
 
+  const normalizedConn = String(connectionStatus || "disconnected").toLowerCase();
+  const isSocketConnected =
+    normalizedConn === "connected" || normalizedConn === "open";
+  const connClass =
+    isSocketConnected
+      ? "is-connected"
+      : normalizedConn === "connecting" || normalizedConn === "reconnecting"
+      ? "is-connecting"
+      : normalizedConn === "error"
+      ? "is-error"
+      : "is-disconnected";
+
   const isInterviewerSpeaking = isSpeaking || avatarState === "speaking";
+  const effectiveAvatarState = isSpeaking
+    ? "speaking"
+    : avatarState || "listening";
+  const isInterviewerThinking = effectiveAvatarState === "thinking";
+  const techStack = useMemo(
+    () => (Array.isArray(sessionData?.tech_stack) ? sessionData.tech_stack : []),
+    [sessionData?.tech_stack]
+  );
 
   const {
     isSupported,
+    isMuted,
     isListening,
+    isSpeechActive,
     isPushToTalkActive,
+    micStatus,
     transcript,
     interimTranscript,
+    pendingDraft,
     micError,
-    stopListening,
-    toggleListening,
+    toggleMute,
+    submitNow,
+    confirmCommittedSubmission,
+    resumeListening,
+    discardDraft,
     resetTranscript,
   } = useVoiceCapture({
+    isSessionActive: isSocketConnected && hasReceivedGreeting && !isEvaluating,
     isInterviewerSpeaking,
+    isInterviewerThinking,
+    headphonesMode,
+    techStack,
+    autoSubmitSilenceMs: 1800,
+    tentativeSilenceMs: 2000,
+    hardSilenceMs: 4500,
     onSubmit: handleCandidateSubmit,
+    onTentativeSubmit: handleTentativeSubmit,
+    onCancelTentative: handleCancelTentative,
     onBargeIn: handleInterrupt,
-    autoSubmitSilenceMs: 1600,
-    autoSubmitEnabled,
   });
+
+  useEffect(() => {
+    confirmCommittedSubmissionRef.current = confirmCommittedSubmission;
+  }, [confirmCommittedSubmission]);
 
   // Trigger opening greeting once WebSocket connects on room mount.
   useEffect(() => {
@@ -262,28 +390,16 @@ export default function InterviewRoom({
     transcriptEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [transcriptLog]);
 
-  // Clean up mic and audio playback on unmount.
+  // Clean up audio playback and socket on unmount.
   useEffect(() => {
     return () => {
+      if (holdTimerRef.current !== null) {
+        clearTimeout(holdTimerRef.current);
+      }
       stopImmediately();
-      stopListening(false);
       disconnect();
     };
-  }, [stopImmediately, stopListening, disconnect]);
-
-  const effectiveAvatarState = isSpeaking
-    ? "speaking"
-    : avatarState || "listening";
-
-  const normalizedConn = String(connectionStatus || "disconnected").toLowerCase();
-  const connClass =
-    normalizedConn === "connected" || normalizedConn === "open"
-      ? "is-connected"
-      : normalizedConn === "connecting" || normalizedConn === "reconnecting"
-      ? "is-connecting"
-      : normalizedConn === "error"
-      ? "is-error"
-      : "is-disconnected";
+  }, [stopImmediately, disconnect]);
 
   const activeStageIndex = INTERVIEW_STAGES.findIndex(
     (item) => item.id === activeStage
@@ -305,6 +421,44 @@ export default function InterviewRoom({
     return [transcript, interimTranscript].filter(Boolean).join(" ").trim();
   }, [transcript, interimTranscript]);
 
+  // 2-stage interviewer silence nudge: 22s check-in -> 44s move on.
+  useEffect(() => {
+    if (
+      !isSocketConnected ||
+      !hasReceivedGreeting ||
+      isEvaluating ||
+      isMuted ||
+      isInterviewerSpeaking ||
+      isInterviewerThinking ||
+      Boolean(liveUserSpeech) ||
+      Boolean(pendingDraft) ||
+      Boolean(textDraft.trim()) ||
+      silenceNudgeCountRef.current >= 2
+    ) {
+      return undefined;
+    }
+
+    const timerId = setTimeout(() => {
+      if (silenceNudgeCountRef.current >= 2) return;
+      const nextLevel = silenceNudgeCountRef.current + 1;
+      silenceNudgeCountRef.current = nextLevel;
+      sendSilenceNudge(nextLevel);
+    }, 22000);
+
+    return () => clearTimeout(timerId);
+  }, [
+    isSocketConnected,
+    hasReceivedGreeting,
+    isEvaluating,
+    isMuted,
+    isInterviewerSpeaking,
+    isInterviewerThinking,
+    liveUserSpeech,
+    pendingDraft,
+    textDraft,
+    sendSilenceNudge,
+  ]);
+
   const handleTextFormSubmit = (event) => {
     event.preventDefault();
     const cleaned = textDraft.trim();
@@ -323,7 +477,7 @@ export default function InterviewRoom({
     setIsEvaluating(true);
 
     stopImmediately();
-    stopListening(false);
+    discardDraft();
     disconnect();
 
     try {
@@ -355,6 +509,17 @@ export default function InterviewRoom({
 
   const canInterrupt =
     effectiveAvatarState === "speaking" || effectiveAvatarState === "thinking";
+  const hasLiveSpeech = Boolean(liveUserSpeech) && !isMuted;
+
+  const handleEditDraftInTextBox = () => {
+    if (!pendingDraft) return;
+    setTextDraft(pendingDraft);
+    discardDraft();
+    setIsDrawerOpen(true);
+    requestAnimationFrame(() => {
+      textInputRef.current?.focus();
+    });
+  };
 
   return (
     <div
@@ -467,8 +632,8 @@ export default function InterviewRoom({
             <div className="room-avatar-frame">
               <InterviewerAvatar
                 viseme={viseme}
-                emotion={emotion}
-                pose={pose}
+                emotion={!isSpeaking && holdHint?.emotion ? holdHint.emotion : emotion}
+                pose={!isSpeaking && holdHint?.pose ? holdHint.pose : pose}
                 avatarState={effectiveAvatarState}
                 className="ir-avatar"
               />
@@ -480,6 +645,11 @@ export default function InterviewRoom({
               <p className="room-caption-text is-candidate">
                 <span className="room-caption-speaker">You:</span>
                 {liveUserSpeech}
+                {holdHint && (
+                  <span className="room-waiting-pill" style={{ marginLeft: "10px" }}>
+                    Keep going — I&apos;m listening...
+                  </span>
+                )}
               </p>
             ) : currentCaption ? (
               <p className="room-caption-text">
@@ -488,9 +658,15 @@ export default function InterviewRoom({
               </p>
             ) : (
               <p className="room-caption-text is-placeholder">
-                {effectiveAvatarState === "thinking"
+                {holdHint
+                  ? "Keep going — I'm listening..."
+                  : effectiveAvatarState === "thinking"
                   ? "Reviewing your response and preparing the next probe..."
-                  : "Hold Space to talk, toggle Mic, or type your response in the drawer."}
+                  : micStatus === "paused_for_interviewer"
+                  ? "Interviewer speaking — press Space to interrupt, or enable Headphones Mode for voice barge-in."
+                  : isMuted
+                  ? "Mic is muted — unmute, hold Space to talk, or type in the drawer."
+                  : "Speak naturally — press Space when done, or type in the drawer."}
               </p>
             )}
           </div>
@@ -565,6 +741,7 @@ export default function InterviewRoom({
               )}
               <form className="room-text-form" onSubmit={handleTextFormSubmit}>
                 <input
+                  ref={textInputRef}
                   type="text"
                   className="room-text-input"
                   placeholder="Type an answer (text fallback)..."
@@ -585,46 +762,143 @@ export default function InterviewRoom({
         )}
       </div>
 
+      {/* Non-Fatal Mic Recovery Bar */}
+      {(micStatus === "reconnecting" ||
+        (micStatus === "draft_saved" && pendingDraft)) && (
+        <div className="room-recovery-wrap" aria-live="polite">
+          {micStatus === "reconnecting" ? (
+            <div className="room-reconnecting-pill">
+              <span className="room-reconnecting-dot" aria-hidden="true" />
+              <span>Reconnecting mic — speech preserved...</span>
+            </div>
+          ) : (
+            <div className="room-draft-strip" role="status">
+              <div className="room-draft-content">
+                <span className="room-draft-label">Draft saved</span>
+                <span className="room-draft-preview" title={pendingDraft}>
+                  “{pendingDraft}”
+                </span>
+              </div>
+              <div className="room-draft-actions">
+                <button
+                  type="button"
+                  className="room-draft-btn"
+                  disabled={isEvaluating}
+                  onClick={() => {
+                    warmUpAudio();
+                    resumeListening();
+                  }}
+                >
+                  Keep Speaking
+                </button>
+                <button
+                  type="button"
+                  className="room-draft-btn is-primary"
+                  disabled={isEvaluating}
+                  onClick={() => {
+                    warmUpAudio();
+                    submitNow();
+                  }}
+                >
+                  Send Now
+                </button>
+                <button
+                  type="button"
+                  className="room-draft-btn"
+                  disabled={isEvaluating}
+                  onClick={handleEditDraftInTextBox}
+                >
+                  Edit in Text Box
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Bottom Call Control Bar */}
       <footer className="room-controls">
         <div className="room-controls-left">
           <button
             type="button"
-            className={`room-ctrl-btn ${isListening ? "is-mic-active" : ""}`}
+            className={`room-ctrl-btn room-mic-btn ${
+              !isMuted && isSupported ? "is-mic-active" : "is-mic-muted"
+            } ${isSpeechActive && !isMuted ? "is-speech-active" : ""}`}
             disabled={!isSupported || isEvaluating}
             onClick={() => {
               setDismissedMicError(null);
               warmUpAudio();
-              toggleListening();
+              toggleMute();
             }}
             title={
-              isSupported
-                ? "Toggle continuous microphone listening"
-                : "Microphone speech recognition is unsupported in this browser"
+              !isSupported
+                ? "Microphone speech recognition is unsupported in this browser"
+                : isMuted
+                ? "Unmute microphone for hands-free listening"
+                : "Mute microphone"
             }
           >
-            <span>{isListening ? "Mic Active" : "Mic Off"}</span>
+            <span className="room-mic-pulse-dot" aria-hidden="true" />
+            <span>
+              {!isSupported
+                ? "Mic Unsupported"
+                : isMuted
+                ? "Unmute Mic"
+                : "Mute Mic"}
+            </span>
           </button>
 
-          <div
-            className={`room-ptt-pill ${isPushToTalkActive ? "is-active" : ""}`}
-          >
-            <span className="room-kbd">Space</span>
-            <span>
-              {isPushToTalkActive ? "Talking..." : "Hold Space to Talk"}
+          {micStatus === "paused_for_interviewer" && (
+            <span className="room-waiting-pill" aria-live="polite">
+              Waiting for interviewer...
             </span>
-          </div>
+          )}
+
+          {hasLiveSpeech && (
+            <button
+              type="button"
+              className="room-ctrl-btn is-done-speaking"
+              disabled={isEvaluating}
+              onClick={() => {
+                warmUpAudio();
+                submitNow();
+              }}
+              title="Submit your answer immediately (0ms wait)"
+            >
+              <span>Done Speaking</span>
+              <span className="room-kbd">Space</span>
+            </button>
+          )}
+
+          {isMuted && isSupported && (
+            <div
+              className={`room-ptt-pill ${isPushToTalkActive ? "is-active" : ""}`}
+            >
+              <span className="room-kbd">Space</span>
+              <span>
+                {isPushToTalkActive ? "Talking..." : "Hold Space to Talk"}
+              </span>
+            </div>
+          )}
         </div>
 
         <div className="room-controls-center">
-          <button
-            type="button"
-            className={`room-ctrl-btn ${autoSubmitEnabled ? "is-toggle-on" : ""}`}
-            disabled={isEvaluating}
-            onClick={() => setAutoSubmitEnabled((prev) => !prev)}
-          >
-            Auto-Submit: {autoSubmitEnabled ? "ON" : "OFF"}
-          </button>
+          <div className="room-headphones-wrap">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={headphonesMode}
+              className={`room-ctrl-btn ${headphonesMode ? "is-toggle-on" : ""}`}
+              disabled={isEvaluating}
+              onClick={() => setHeadphonesMode((prev) => !prev)}
+              title="Enable voice barge-in — best with headphones"
+            >
+              <span>Headphones Mode: {headphonesMode ? "ON" : "OFF"}</span>
+            </button>
+            <span className="room-headphones-hint">
+              Enable voice barge-in — best with headphones
+            </span>
+          </div>
 
           <button
             type="button"

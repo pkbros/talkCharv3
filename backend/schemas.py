@@ -9,12 +9,32 @@ from pydantic import BaseModel, Field
 DIFFICULTIES = ("standard", "strict", "bar_raiser")
 STAGES = ("intro", "resume_probe", "deep_dive", "behavioral", "wrap_up")
 EMOTIONS = ("neutral", "warm", "skeptical", "thinking", "impressed", "serious")
-POSES = ("idle", "listening", "note_taking", "thinking", "explaining", "probing")
+POSES = (
+    "idle",
+    "listening",
+    "note_taking",
+    "thinking",
+    "explaining",
+    "probing",
+    "arms_crossed",
+    "chin_rest",
+    "nod_lean",
+)
 
 Difficulty = Literal["standard", "strict", "bar_raiser"]
 Stage = Literal["intro", "resume_probe", "deep_dive", "behavioral", "wrap_up"]
 Emotion = Literal["neutral", "warm", "skeptical", "thinking", "impressed", "serious"]
-Pose = Literal["idle", "listening", "note_taking", "thinking", "explaining", "probing"]
+Pose = Literal[
+    "idle",
+    "listening",
+    "note_taking",
+    "thinking",
+    "explaining",
+    "probing",
+    "arms_crossed",
+    "chin_rest",
+    "nod_lean",
+]
 AvatarState = Literal["listening", "thinking", "speaking"]
 HiringSignal = Literal["Strong Hire", "Hire", "Lean Hire", "Lean No Hire", "No Hire"]
 
@@ -50,6 +70,7 @@ class InterviewStartResponse(BaseModel):
     candidate_name: str
     blueprint_summary: str
     opening_stage: Stage
+    tech_stack: list[str] = Field(default_factory=list)
 
 
 class ScorecardRubric(BaseModel):
@@ -87,3 +108,4 @@ class SentenceChunk(BaseModel):
     text: str
     emotion: Emotion = "neutral"
     pose: Pose = "idle"
+    action: Literal["hold"] | None = None

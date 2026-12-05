@@ -1197,6 +1197,193 @@ textarea:focus-visible {
   background: rgba(245, 158, 11, 0.24);
 }
 
+/* Call-style Mic & Recovery Controls */
+@keyframes studio-mic-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0.52);
+  }
+  70% {
+    box-shadow: 0 0 0 8px rgba(52, 211, 153, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(52, 211, 153, 0);
+  }
+}
+
+.room-mic-pulse-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--text-muted);
+  flex-shrink: 0;
+}
+
+.room-mic-btn.is-mic-active .room-mic-pulse-dot {
+  background: var(--accent-emerald-bright);
+  box-shadow: 0 0 8px var(--accent-emerald);
+}
+
+.room-mic-btn.is-mic-muted {
+  background: rgba(239, 68, 68, 0.12);
+  border-color: rgba(248, 113, 113, 0.35);
+  color: #fecaca;
+}
+
+.room-mic-btn.is-mic-muted .room-mic-pulse-dot {
+  background: var(--accent-rose);
+}
+
+.room-mic-btn.is-speech-active {
+  border-color: rgba(52, 211, 153, 0.85);
+  box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.22);
+  animation: studio-mic-ring 1.25s ease-out infinite;
+}
+
+.room-mic-btn.is-speech-active .room-mic-pulse-dot {
+  animation: studio-pulse-dot 0.8s infinite;
+}
+
+.room-waiting-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 11px;
+  border-radius: 999px;
+  background: rgba(99, 102, 241, 0.14);
+  border: 1px solid rgba(129, 140, 248, 0.32);
+  color: #c7d2fe;
+  font-size: 0.76rem;
+  font-weight: 500;
+}
+
+.room-ctrl-btn.is-done-speaking {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(5, 150, 105, 0.28));
+  border-color: rgba(52, 211, 153, 0.65);
+  color: #d1fae5;
+  box-shadow: 0 0 18px rgba(16, 185, 129, 0.2);
+}
+
+.room-ctrl-btn.is-done-speaking:hover:not(:disabled) {
+  background: linear-gradient(135deg, rgba(16, 185, 129, 0.4), rgba(5, 150, 105, 0.4));
+  border-color: var(--accent-emerald-bright);
+}
+
+.room-headphones-wrap {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.room-headphones-hint {
+  font-size: 0.74rem;
+  color: var(--text-muted);
+  white-space: nowrap;
+}
+
+.room-recovery-wrap {
+  padding: 8px 20px;
+  background: rgba(15, 23, 42, 0.92);
+  border-top: 1px solid var(--border-subtle);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 19;
+}
+
+.room-reconnecting-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.14);
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  color: #fde68a;
+  font-size: 0.8rem;
+  font-weight: 500;
+}
+
+.room-reconnecting-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent-amber);
+  animation: studio-pulse-dot 1s infinite;
+}
+
+.room-draft-strip {
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 8px 14px;
+  border-radius: var(--radius-md);
+  background: rgba(245, 158, 11, 0.1);
+  border: 1px solid rgba(251, 191, 36, 0.34);
+}
+
+.room-draft-content {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+
+.room-draft-label {
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(245, 158, 11, 0.22);
+  color: #fde68a;
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  flex-shrink: 0;
+}
+
+.room-draft-preview {
+  font-size: 0.84rem;
+  color: var(--text-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.room-draft-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+
+.room-draft-btn {
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: rgba(30, 41, 59, 0.85);
+  color: var(--text-primary);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.room-draft-btn:hover:not(:disabled) {
+  background: rgba(51, 65, 85, 0.9);
+}
+
+.room-draft-btn.is-primary {
+  background: rgba(16, 185, 129, 0.22);
+  border-color: rgba(52, 211, 153, 0.5);
+  color: #a7f3d0;
+}
+
+.room-draft-btn.is-primary:hover:not(:disabled) {
+  background: rgba(16, 185, 129, 0.34);
+}
+
 .room-ptt-pill {
   display: inline-flex;
   align-items: center;
