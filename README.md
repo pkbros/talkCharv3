@@ -43,7 +43,10 @@ TalkChar v4.1 conducts structured, adaptive technical interviews across five sta
 
 - **Python 3.10+** (with `backend/.venv` or virtualenv)
 - **Node.js 18+**
-- **Google Cloud Vertex AI** project with Application Default Credentials (`gcloud auth application-default login`)
+- **LLM Provider (choose one via `LLM_PROVIDER=auto | vertex | gemini_api | groq`):**
+  - **Vertex AI:** Google Cloud project with Application Default Credentials (`gcloud auth application-default login`)
+  - **Gemini Developer API:** `GEMINI_API_KEY` (no GCP project required)
+  - **Groq Fallback:** `GROQ_API_KEY` (uses `pypdf` for resume PDF text extraction)
 - **Cartesia API Key** (`sonic-3` TTS access)
 
 ## Quick Start

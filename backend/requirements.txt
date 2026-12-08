@@ -4,5 +4,7 @@ python-dotenv
 python-multipart
 pydantic
 google-genai
+groq
+pypdf
 cartesia
 websockets

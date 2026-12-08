@@ -5,9 +5,13 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from dotenv import load_dotenv
 from google import genai
+
+LLMProvider = Literal["vertex", "gemini_api", "groq"]
+_VALID_PROVIDERS = ("auto", "vertex", "gemini_api", "groq")
 
 _BACKEND_DIR = Path(__file__).resolve().parent
 load_dotenv(_BACKEND_DIR / ".env")
@@ -25,10 +29,17 @@ def _parse_bool(value: str | None, default: bool = True) -> bool:
 class Settings:
     """Runtime configuration loaded from environment variables."""
 
+    LLM_PROVIDER: str
     GOOGLE_CLOUD_PROJECT: str
     GOOGLE_CLOUD_LOCATION: str
     VERTEX_INTERVIEW_MODEL: str
     VERTEX_EVAL_MODEL: str
+    GEMINI_API_KEY: str
+    GEMINI_INTERVIEW_MODEL: str
+    GEMINI_EVAL_MODEL: str
+    GROQ_API_KEY: str
+    GROQ_INTERVIEW_MODEL: str
+    GROQ_EVAL_MODEL: str
     CARTESIA_API_KEY: str
     CARTESIA_VOICE_ID: str
     CARTESIA_MODEL: str
@@ -40,6 +51,7 @@ class Settings:
 def get_settings() -> Settings:
     """Read current environment variables into an immutable Settings object."""
     return Settings(
+        LLM_PROVIDER=os.getenv("LLM_PROVIDER", "auto").strip().lower() or "auto",
         GOOGLE_CLOUD_PROJECT=(
             os.getenv("GOOGLE_CLOUD_PROJECT")
             or os.getenv("VERTEX_PROJECT")
@@ -55,6 +67,20 @@ def get_settings() -> Settings:
         ).strip(),
         VERTEX_EVAL_MODEL=os.getenv(
             "VERTEX_EVAL_MODEL", "gemini-3.8-flash"
+        ).strip(),
+        GEMINI_API_KEY=os.getenv("GEMINI_API_KEY", "").strip(),
+        GEMINI_INTERVIEW_MODEL=os.getenv(
+            "GEMINI_INTERVIEW_MODEL", "gemini-2.5-flash-lite"
+        ).strip(),
+        GEMINI_EVAL_MODEL=os.getenv(
+            "GEMINI_EVAL_MODEL", "gemini-2.5-flash"
+        ).strip(),
+        GROQ_API_KEY=os.getenv("GROQ_API_KEY", "").strip(),
+        GROQ_INTERVIEW_MODEL=os.getenv(
+            "GROQ_INTERVIEW_MODEL", "llama-3.3-70b-versatile"
+        ).strip(),
+        GROQ_EVAL_MODEL=os.getenv(
+            "GROQ_EVAL_MODEL", "llama-3.3-70b-versatile"
         ).strip(),
         CARTESIA_API_KEY=os.getenv("CARTESIA_API_KEY", "").strip(),
         CARTESIA_VOICE_ID=os.getenv(
@@ -80,17 +106,56 @@ ENABLE_DEBUG_LOGS: bool = _initial.ENABLE_DEBUG_LOGS
 DEBUG_LOG_DIR: str = _initial.DEBUG_LOG_DIR
 
 
-def get_genai_client() -> genai.Client:
-    """Create a Vertex AI google-genai client, failing fast if unconfigured."""
-    settings = get_settings()
-    if not settings.GOOGLE_CLOUD_PROJECT:
+def resolve_llm_provider(settings: Settings | None = None) -> LLMProvider:
+    """Resolve active LLM provider from LLM_PROVIDER or available credentials."""
+    cfg = settings or get_settings()
+    mode = cfg.LLM_PROVIDER
+    if mode not in _VALID_PROVIDERS:
         raise RuntimeError(
-            "GOOGLE_CLOUD_PROJECT is not set. Add GOOGLE_CLOUD_PROJECT=<your-gcp-project-id> "
-            "to backend/.env (or export it in your environment) and ensure Application Default "
-            "Credentials are configured."
+            f"Invalid LLM_PROVIDER={mode!r}. Expected one of: {', '.join(_VALID_PROVIDERS)}."
         )
-    return genai.Client(
-        vertexai=True,
-        project=settings.GOOGLE_CLOUD_PROJECT,
-        location=settings.GOOGLE_CLOUD_LOCATION,
+
+    if mode == "auto":
+        if cfg.GOOGLE_CLOUD_PROJECT:
+            return "vertex"
+        if cfg.GEMINI_API_KEY:
+            return "gemini_api"
+        if cfg.GROQ_API_KEY:
+            return "groq"
+        raise RuntimeError(
+            "No LLM provider configured. Set one of:\n"
+            "  1. GOOGLE_CLOUD_PROJECT=<gcp-project-id> (Vertex AI with ADC)\n"
+            "  2. GEMINI_API_KEY=<key> (Gemini Developer API)\n"
+            "  3. GROQ_API_KEY=<key> (Groq Llama fallback)"
+        )
+
+    if mode == "vertex" and not cfg.GOOGLE_CLOUD_PROJECT:
+        raise RuntimeError(
+            "LLM_PROVIDER=vertex requires GOOGLE_CLOUD_PROJECT in backend/.env."
+        )
+    if mode == "gemini_api" and not cfg.GEMINI_API_KEY:
+        raise RuntimeError(
+            "LLM_PROVIDER=gemini_api requires GEMINI_API_KEY in backend/.env."
+        )
+    if mode == "groq" and not cfg.GROQ_API_KEY:
+        raise RuntimeError(
+            "LLM_PROVIDER=groq requires GROQ_API_KEY in backend/.env."
+        )
+    return mode  # type: ignore[return-value]
+
+
+def get_genai_client() -> genai.Client:
+    """Create a google-genai client for Vertex AI or Gemini Developer API."""
+    settings = get_settings()
+    provider = resolve_llm_provider(settings)
+    if provider == "vertex":
+        return genai.Client(
+            vertexai=True,
+            project=settings.GOOGLE_CLOUD_PROJECT,
+            location=settings.GOOGLE_CLOUD_LOCATION,
+        )
+    if provider == "gemini_api":
+        return genai.Client(api_key=settings.GEMINI_API_KEY)
+    raise RuntimeError(
+        "get_genai_client() called while LLM_PROVIDER resolved to 'groq'."
     )

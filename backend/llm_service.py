@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import re
 from collections.abc import AsyncIterator
@@ -11,7 +12,7 @@ from typing import Any
 from google.genai import types
 
 try:
-    from .config import get_genai_client, get_settings
+    from .config import get_genai_client, get_settings, resolve_llm_provider
     from .interview_prompts import (
         build_evaluation_prompt,
         build_interview_system_prompt,
@@ -26,7 +27,7 @@ try:
     )
     from .session_store import InterviewSession
 except ImportError:
-    from config import get_genai_client, get_settings
+    from config import get_genai_client, get_settings, resolve_llm_provider
     from interview_prompts import (
         build_evaluation_prompt,
         build_interview_system_prompt,
@@ -42,21 +43,69 @@ except ImportError:
     from session_store import InterviewSession
 
 _MISSING_COMMA_RE = re.compile(r'"\s+"(text|emotion|pose)"')
-_CLIENT_CACHE: dict[tuple[str, str], Any] = {}
+_CLIENT_CACHE: dict[tuple[str, str, str, str], Any] = {}
+_GROQ_CLIENT_CACHE: dict[str, Any] = {}
 _ORIGINAL_GET_GENAI_CLIENT = get_genai_client
 
 
-def _get_client() -> Any:
-    """Reuse a warm Vertex AI client per (project, location) while honoring test mocks."""
+def _get_client(provider: str | None = None) -> Any:
+    """Reuse a warm google-genai client per provider/credentials while honoring test mocks."""
     if get_genai_client is not _ORIGINAL_GET_GENAI_CLIENT:
         return get_genai_client()
     settings = get_settings()
-    key = (settings.GOOGLE_CLOUD_PROJECT, settings.GOOGLE_CLOUD_LOCATION)
+    resolved = provider or resolve_llm_provider(settings)
+    key = (
+        resolved,
+        settings.GOOGLE_CLOUD_PROJECT,
+        settings.GOOGLE_CLOUD_LOCATION,
+        settings.GEMINI_API_KEY,
+    )
     client = _CLIENT_CACHE.get(key)
     if client is None:
         client = get_genai_client()
         _CLIENT_CACHE[key] = client
     return client
+
+
+def _get_groq_client(api_key: str) -> Any:
+    """Reuse a warm AsyncGroq client per API key."""
+    client = _GROQ_CLIENT_CACHE.get(api_key)
+    if client is None:
+        from groq import AsyncGroq
+
+        client = AsyncGroq(api_key=api_key)
+        _GROQ_CLIENT_CACHE[api_key] = client
+    return client
+
+
+def _extract_pdf_text(raw_bytes: bytes) -> str:
+    """Extract plain text from PDF bytes using pypdf for non-multimodal providers."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(raw_bytes))
+    pages = [(page.extract_text() or "").strip() for page in reader.pages]
+    text = "\n\n".join(p for p in pages if p)
+    if not text:
+        raise ValueError(
+            "Could not extract readable text from the uploaded PDF for Groq fallback."
+        )
+    return text
+
+
+def _build_groq_messages(
+    system_prompt: str,
+    contents: list[types.Content],
+) -> list[dict[str, str]]:
+    """Convert Gemini Content history into OpenAI/Groq chat message dicts."""
+    messages: list[dict[str, str]] = [{"role": "system", "content": system_prompt}]
+    for item in contents:
+        role = "assistant" if item.role == "model" else "user"
+        text = " ".join(
+            getattr(part, "text", "") or "" for part in (item.parts or [])
+        ).strip()
+        if text:
+            messages.append({"role": role, "content": text})
+    return messages
 
 
 def _extract_chunk_text(chunk: Any) -> str:
@@ -246,11 +295,41 @@ async def parse_resume_pdf(
         )
 
     settings = get_settings()
-    client = _get_client()
+    provider = resolve_llm_provider(settings)
     prompt = build_resume_extraction_prompt(cleaned_role, difficulty)
 
+    if provider == "groq":
+        resume_text = _extract_pdf_text(raw_bytes)
+        groq_client = _get_groq_client(settings.GROQ_API_KEY)
+        schema_json = json.dumps(ResumeBlueprint.model_json_schema())
+        resp = await groq_client.chat.completions.create(
+            model=settings.GROQ_EVAL_MODEL,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        f"{prompt}\n\nReturn ONLY valid JSON matching this schema:\n{schema_json}"
+                    ),
+                },
+                {"role": "user", "content": f"Resume text:\n\n{resume_text}"},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.2,
+        )
+        content = resp.choices[0].message.content if resp.choices else None
+        if not content:
+            raise RuntimeError("Groq returned an empty response while parsing resume PDF.")
+        return ResumeBlueprint.model_validate_json(content)
+
+    client = _get_client(provider)
+    eval_model = (
+        settings.VERTEX_EVAL_MODEL
+        if provider == "vertex"
+        else settings.GEMINI_EVAL_MODEL
+    )
+
     response = await client.aio.models.generate_content(
-        model=settings.VERTEX_EVAL_MODEL,
+        model=eval_model,
         contents=[
             types.Part.from_bytes(data=raw_bytes, mime_type="application/pdf"),
             prompt,
@@ -266,7 +345,7 @@ async def parse_resume_pdf(
         return response.parsed
     if response.text:
         return ResumeBlueprint.model_validate_json(response.text)
-    raise RuntimeError("Vertex AI returned an empty response while parsing resume PDF.")
+    raise RuntimeError(f"{provider} returned an empty response while parsing resume PDF.")
 
 
 _TENTATIVE_SUFFIX = (
@@ -288,7 +367,7 @@ async def stream_interview_turn(
 ) -> AsyncIterator[dict[str, str]]:
     """Stream validated {text, emotion, pose} sentence dicts for one interview turn."""
     settings = get_settings()
-    client = _get_client()
+    provider = resolve_llm_provider(settings)
     system_prompt = build_interview_system_prompt(session)
     if tentative:
         system_prompt += _TENTATIVE_SUFFIX
@@ -299,8 +378,54 @@ async def stream_interview_turn(
         silence_nudge_level=silence_nudge_level,
     )
 
+    if provider == "groq":
+        groq_client = _get_groq_client(settings.GROQ_API_KEY)
+        stream = await groq_client.chat.completions.create(
+            model=settings.GROQ_INTERVIEW_MODEL,
+            messages=_build_groq_messages(system_prompt, contents),
+            stream=True,
+            temperature=0.7,
+            max_tokens=512,
+        )
+        buffer = ""
+        try:
+            async for chunk in stream:
+                delta = (
+                    chunk.choices[0].delta.content
+                    if chunk.choices and chunk.choices[0].delta
+                    else None
+                )
+                if not delta:
+                    continue
+                buffer += delta
+                if "\n" not in buffer:
+                    continue
+                lines = buffer.split("\n")
+                buffer = lines.pop()
+                for line in lines:
+                    validated = _parse_jsonl_line(line)
+                    if validated is not None:
+                        yield validated
+            if buffer.strip():
+                validated = _parse_jsonl_line(buffer)
+                if validated is not None:
+                    yield validated
+        except asyncio.CancelledError:
+            close_fn = getattr(stream, "close", None)
+            if callable(close_fn):
+                await close_fn()
+            raise
+        return
+
+    client = _get_client(provider)
+    interview_model = (
+        settings.VERTEX_INTERVIEW_MODEL
+        if provider == "vertex"
+        else settings.GEMINI_INTERVIEW_MODEL
+    )
+
     stream = await client.aio.models.generate_content_stream(
-        model=settings.VERTEX_INTERVIEW_MODEL,
+        model=interview_model,
         contents=contents,
         config=types.GenerateContentConfig(
             system_instruction=system_prompt,
@@ -343,11 +468,40 @@ async def stream_interview_turn(
 async def evaluate_interview(session: InterviewSession) -> ScorecardResponse:
     """Evaluate a completed interview session into a structured ScorecardResponse."""
     settings = get_settings()
-    client = _get_client()
+    provider = resolve_llm_provider(settings)
     prompt = build_evaluation_prompt(session)
 
+    if provider == "groq":
+        groq_client = _get_groq_client(settings.GROQ_API_KEY)
+        schema_json = json.dumps(ScorecardResponse.model_json_schema())
+        resp = await groq_client.chat.completions.create(
+            model=settings.GROQ_EVAL_MODEL,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        f"Return ONLY valid JSON matching this schema:\n{schema_json}"
+                    ),
+                },
+                {"role": "user", "content": prompt},
+            ],
+            response_format={"type": "json_object"},
+            temperature=0.2,
+        )
+        content = resp.choices[0].message.content if resp.choices else None
+        if not content:
+            raise RuntimeError("Groq returned an empty response during interview evaluation.")
+        return ScorecardResponse.model_validate_json(content)
+
+    client = _get_client(provider)
+    eval_model = (
+        settings.VERTEX_EVAL_MODEL
+        if provider == "vertex"
+        else settings.GEMINI_EVAL_MODEL
+    )
+
     response = await client.aio.models.generate_content(
-        model=settings.VERTEX_EVAL_MODEL,
+        model=eval_model,
         contents=prompt,
         config=types.GenerateContentConfig(
             response_mime_type="application/json",
@@ -360,4 +514,4 @@ async def evaluate_interview(session: InterviewSession) -> ScorecardResponse:
         return response.parsed
     if response.text:
         return ScorecardResponse.model_validate_json(response.text)
-    raise RuntimeError("Vertex AI returned an empty response during interview evaluation.")
+    raise RuntimeError(f"{provider} returned an empty response during interview evaluation.")
